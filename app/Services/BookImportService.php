@@ -70,8 +70,9 @@ class BookImportService
             $updatedCount     = 0;
             $totalCopiesAdded = 0;
 
-            $collectionMap = CollectionType::whereNull('archived_at')->pluck('id', 'name')->toArray();
-            $defaultCollId = !empty($collectionMap) ? reset($collectionMap) : null;
+            $collectionTypes = CollectionType::whereNull('archived_at')->get()->keyBy('id');
+            $collectionMap   = $collectionTypes->pluck('id', 'name')->toArray();
+            $defaultCollId   = !empty($collectionMap) ? reset($collectionMap) : null;
 
             foreach ($groupedBooks as $item) {
                 $collName = $item['collection'] ?? 'General';
@@ -166,7 +167,8 @@ class BookImportService
                     continue;
                 }
 
-                // 4. Brand new book: create record
+                // 4. Brand new book: create record. Research works start with at least 3 copies.
+                $copies  = max($copies, $collectionTypes->get($collId)?->minCopies() ?? 1);
                 $barcode = $item['barcode'] ?? null;
                 if (!$barcode) {
                     $barcode = $this->generateNextBarcode($collName);
@@ -586,24 +588,6 @@ class BookImportService
      */
     protected function generateNextBarcode(string $collection): string
     {
-        $prefix = match ($collection) {
-            'Filipiniana' => 'FIL',
-            'Library of Congress' => 'LoC',
-            'Thesis Collection' => 'THS',
-            'Fictions' => 'FIC',
-            'Special Collections' => 'SPC',
-            default => 'GEN',
-        };
-
-        $lastBook = Book::where('barcode', 'LIKE', $prefix . '-%')
-            ->orderByRaw('LENGTH(barcode) DESC, barcode DESC')
-            ->first();
-
-        $nextNum = 1;
-        if ($lastBook && preg_match('/-(\d+)$/', $lastBook->barcode, $m)) {
-            $nextNum = ((int) $m[1]) + 1;
-        }
-
-        return $prefix . '-' . $nextNum;
+        return BarcodeGenerator::next($collection);
     }
 }

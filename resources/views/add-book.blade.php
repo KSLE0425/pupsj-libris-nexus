@@ -844,10 +844,10 @@
         `;
         
         try {
-            // FIX: Use the correct admin-prefixed route
-            console.log('Fetching ISBN:', isbn);
-const response = await fetch(`/admin/books/fetch-by-isbn/${encodeURIComponent(isbn)}`);
-console.log('Response status:', response.status);
+            // url() keeps the app's base path, so this also works under /library-api/public
+            const response = await fetch(`{{ url('admin/books/fetch-by-isbn') }}/${encodeURIComponent(isbn)}`, {
+                headers: { 'Accept': 'application/json' },
+            });
             const result = await response.json();
             
             if (result.success && result.data) {
@@ -958,20 +958,38 @@ console.log('Response status:', response.status);
         }
     }
 
+    // Once the admin types their own barcode, suggestions stop overwriting it
+    // (until the field is cleared again).
+    let barcodeEdited = false;
+    if (barcodeInput) {
+        barcodeInput.addEventListener('input', () => {
+            barcodeEdited = barcodeInput.value.trim() !== '';
+        });
+    }
+
     async function suggestBarcode() {
+        if (!barcodeInput || barcodeEdited) return;
         const selectedOpt = collectionSelect.options[collectionSelect.selectedIndex];
         const collection = selectedOpt ? (selectedOpt.dataset.name || selectedOpt.text) : '';
         const locClass = locNumberInput ? locNumberInput.value : '';
         if (!collection) return;
 
+        const url = new URL(@json(route('books.next-barcode')), window.location.origin);
+        url.searchParams.set('collection', collection);
+        url.searchParams.set('loc_class', locClass);
+
         try {
-            const res = await fetch(`/books/next-barcode?collection=${encodeURIComponent(collection)}&loc_class=${encodeURIComponent(locClass)}`);
+            const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+            if (!res.ok) {
+                console.warn('Barcode suggestion unavailable (HTTP ' + res.status + ')');
+                return;
+            }
             const data = await res.json();
-            if (data.barcode) {
+            if (data.barcode && !barcodeEdited) {
                 barcodeInput.value = data.barcode;
             }
         } catch (err) {
-            console.error('Barcode suggestion error:', err);
+            console.warn('Barcode suggestion error:', err);
         }
     }
 

@@ -8,6 +8,7 @@ use App\Repositories\BookRepository;
 use Illuminate\Http\Request;
 use App\Models\ActivityLog;
 use App\Services\AuditLogger;
+use App\Services\BarcodeGenerator;
 
 class BookController extends Controller
 {
@@ -385,6 +386,17 @@ class BookController extends Controller
             'success' => false,
             'message' => 'No book found with that calling number. Please enter details manually.'
         ], 404);
+    }
+
+    /**
+     * Next free barcode for the Add Book form, e.g. {"barcode":"THS-27"}.
+     * GET /books/next-barcode?collection=Research and Innovation&loc_class=QA
+     */
+    public function nextBarcode(Request $request)
+    {
+        return response()->json([
+            'barcode' => BarcodeGenerator::next($request->query('collection'), $request->query('loc_class') ?: null),
+        ]);
     }
 
     public function fetchByIsbn($isbn)

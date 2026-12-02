@@ -15,6 +15,15 @@ class CollectionType extends Model
         'has_research_type'      => 'boolean',
     ];
 
+    /** Research and thesis works are always shelved with at least this many copies. */
+    public const RESEARCH_MIN_COPIES = 3;
+
+    /** Copies a newly added book in this collection starts with. */
+    public function minCopies(): int
+    {
+        return $this->has_research_type ? self::RESEARCH_MIN_COPIES : 1;
+    }
+
     public function books()
     {
         return $this->hasMany(Book::class, 'collection_type_id');

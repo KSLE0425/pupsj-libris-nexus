@@ -49,15 +49,15 @@ class BookRepository
         ]);
 
         // Sync collection string from FK
-        if (!empty($validated['collection_type_id'])) {
-            $ct = \App\Models\CollectionType::find($validated['collection_type_id']);
-            if ($ct) {
-                $validated['collection'] = $ct->name;
-            }
+        $ct = !empty($validated['collection_type_id'])
+            ? \App\Models\CollectionType::find($validated['collection_type_id'])
+            : null;
+        if ($ct) {
+            $validated['collection'] = $ct->name;
         }
 
         $validated['status']             = 'available';
-        $validated['copies']             = 1;
+        $validated['copies']             = $ct?->minCopies() ?? 1; // research works: 3 copies
         $validated['is_new_acquisition'] = $request->has('is_new_acquisition') ? 1 : 0;
 
         unset($validated['cover_image'], $validated['toc_images']);

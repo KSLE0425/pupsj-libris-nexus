@@ -651,27 +651,7 @@ Route::get('/books/{book}/usage-history', function ($bookId) {
 // ============================================
 // AJAX ENDPOINTS (admin pages)
 // ============================================
-Route::get('/books/next-barcode', function () {
-    $collection = request('collection');
-    $locClass = request('loc_class');
-    $prefix = match($collection) {
-        'Filipiniana' => 'FIL',
-        'Library of Congress' => 'LoC' . ($locClass ? '-' . $locClass : ''),
-        'Thesis Collection' => 'THS',
-        'Fictions' => 'FIC',
-        'Special Collections' => 'SPC',
-        default => 'GEN'
-    };
-    $lastBook = Book::where('barcode', 'LIKE', $prefix . '-%')
-        ->orderByRaw('LENGTH(barcode) DESC, barcode DESC')->first();
-    $nextNumber = 1;
-    if ($lastBook) {
-        $lastNumber = (int) substr($lastBook->barcode, strrpos($lastBook->barcode, '-') + 1);
-        $nextNumber = $lastNumber + 1;
-    }
-    $suggestedBarcode = $prefix . '-' . $nextNumber;
-    return response()->json(['barcode' => $suggestedBarcode]);
-});
+Route::get('/books/next-barcode', [BookController::class, 'nextBarcode'])->name('books.next-barcode');
 
 Route::get('/books/barcode/{barcode}', function ($barcode) {
     $book = \App\Models\Book::where('barcode', $barcode)->first();
