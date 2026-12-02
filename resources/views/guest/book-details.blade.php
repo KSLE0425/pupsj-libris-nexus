@@ -20,7 +20,7 @@
         <nav class="bd-crumbs" aria-label="Breadcrumb">
             <a href="{{ route('landing') }}">Home</a>
             <span aria-hidden="true">›</span>
-            <a href="{{ route('guest.books') }}">Catalog</a>
+            <a href="{{ route('guest.books') }}" data-catalog-return>Catalog</a>
             <span aria-hidden="true">›</span>
             <span class="bd-crumb-current">{{ \Illuminate\Support\Str::limit($book->title, 40) }}</span>
         </nav>
@@ -34,7 +34,7 @@
 </section>
 
 <div class="bd-page">
-    <a href="{{ route('guest.books') }}" class="bd-back">
+    <a href="{{ route('guest.books') }}" class="bd-back" data-catalog-return>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
         Back to Catalog
     </a>
@@ -285,4 +285,20 @@
     .bd-crumb-current { display: none; }
 }
 </style>
+<script>
+// "Back to Catalog" returns to the visitor's last search, filters and page
+// (saved by the catalog page in sessionStorage), not an empty catalog.
+(function () {
+    let query = null;
+    try { query = sessionStorage.getItem('guestCatalog.query'); } catch (e) {}
+    document.querySelectorAll('a[data-catalog-return]').forEach(function (link) {
+        if (query && query.charAt(0) === '?') {
+            link.href = link.href.split('?')[0] + query;
+        }
+        link.addEventListener('click', function () {
+            try { sessionStorage.setItem('guestCatalog.returning', '1'); } catch (e) {}
+        });
+    });
+})();
+</script>
 @endsection

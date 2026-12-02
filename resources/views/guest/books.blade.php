@@ -181,6 +181,20 @@ let filteredBooks = [...allBooks];
 let currentPage = 1;
 const perPage = 12;
 
+// Built by Laravel so links keep the app's base path (e.g. /library-api/public).
+const BOOK_URL    = @json(url('guest/books'));
+const STORAGE_URL = @json(asset('storage'));
+
+// The catalog's filters live in the URL (?search=…&collection=…&page=…), so the
+// browser Back button restores them. A copy is kept in sessionStorage so the
+// book page's "Back to Catalog" link can return to the same search and scroll.
+const STATE_KEY  = 'guestCatalog.query';
+const SCROLL_KEY = 'guestCatalog.scroll';
+const RETURN_KEY = 'guestCatalog.returning';
+function storeGet(key)        { try { return sessionStorage.getItem(key); } catch (e) { return null; } }
+function storeSet(key, value) { try { sessionStorage.setItem(key, value); } catch (e) {} }
+function storeDel(key)        { try { sessionStorage.removeItem(key); } catch (e) {} }
+
 const booksGrid = document.getElementById('booksGrid');
 const paginationContainer = document.getElementById('paginationContainer');
 const emptyState = document.getElementById('emptyState');
@@ -223,7 +237,7 @@ let currentSubject = '';
 let currentPublisher = '';
 let searchTerm = '';
 
-function applyFilters() {
+function applyFilters(resetPage = true) {
     filteredBooks = allBooks.filter(book => {
         // Collection — Circulation also includes "Library of Congress" books
         if (currentCollection) {
@@ -267,7 +281,7 @@ function applyFilters() {
     filterCount.hidden = active === 0;
     searchClearBtn.hidden = !liveSearch.value;
 
-    currentPage = 1;
+    if (resetPage) currentPage = 1;
     renderBooks();
     updateURL();
 }
@@ -275,9 +289,10 @@ function applyFilters() {
 const bookIcon = `<svg width="38" height="38" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.4"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`;
 
 function renderBooks() {
+    const totalPages = Math.ceil(filteredBooks.length / perPage) || 1;
+    currentPage = Math.min(Math.max(1, currentPage || 1), totalPages); // a stale ?page= can't point past the end
     const start = (currentPage - 1) * perPage;
     const pageBooks = filteredBooks.slice(start, start + perPage);
-    const totalPages = Math.ceil(filteredBooks.length / perPage) || 1;
 
     resultCount.textContent = filteredBooks.length + (filteredBooks.length === 1 ? ' book' : ' books');
     booksGrid.innerHTML = '';
@@ -292,11 +307,11 @@ function renderBooks() {
 
     pageBooks.forEach(book => {
         const cover = book.title_cover_image_path
-            ? `<img src="/storage/${escapeHtml(book.title_cover_image_path)}" alt="" class="book-cover-img" loading="lazy" onerror="this.remove()">`
+            ? `<img src="${STORAGE_URL}/${escapeHtml(book.title_cover_image_path)}" alt="" class="book-cover-img" loading="lazy" onerror="this.remove()">`
             : '';
         const card = document.createElement('a');
         card.className = 'book-card';
-        card.href = `/guest/books/${book.id}`;
+        card.href = `${BOOK_URL}/${book.id}`;
         card.innerHTML = `
             <div class="book-cover">
                 <div class="book-cover-ph">${bookIcon}</div>
@@ -332,6 +347,7 @@ function renderBooks() {
         btn.addEventListener('click', function() {
             currentPage = parseInt(this.dataset.page);
             renderBooks();
+            updateURL();
             document.querySelector('.catalog-main').scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
     });
@@ -349,7 +365,10 @@ function updateURL() {
     if (currentYear) params.set('year', currentYear);
     if (currentSubject) params.set('subject', currentSubject);
     if (currentPublisher) params.set('publisher', currentPublisher);
-    history.replaceState(null, '', window.location.pathname + (params.toString() ? '?' + params.toString() : ''));
+    if (currentPage > 1) params.set('page', currentPage);
+    const query = params.toString() ? '?' + params.toString() : '';
+    history.replaceState(null, '', window.location.pathname + query);
+    storeSet(STATE_KEY, query);
 }
 
 function readInitialParams() {
@@ -364,6 +383,7 @@ function readInitialParams() {
     currentYear = params.get('year') || '';
     currentSubject = params.get('subject') || '';
     currentPublisher = params.get('publisher') || '';
+    currentPage = parseInt(params.get('page'), 10) || 1;
 
     liveSearch.value = searchTerm;
     newAcqToggle.checked = currentNewAcq;
@@ -382,7 +402,30 @@ function readInitialParams() {
     yearSelect.value = currentYear;
     subjectSelect.value = currentSubject;
     publisherSelect.value = currentPublisher;
-    applyFilters();
+    applyFilters(false); // keep the page number from the URL
+}
+
+// Opening a book: save the search typed in the last 300 ms (the debounce may not
+// have fired yet) and where the visitor had scrolled to, without re-rendering.
+booksGrid.addEventListener('click', (e) => {
+    if (!e.target.closest('.book-card')) return;
+    clearTimeout(searchDebounceTimer);
+    const typed = liveSearch.value.trim();
+    if (typed !== searchTerm) { searchTerm = typed; currentPage = 1; updateURL(); }
+    storeSet(SCROLL_KEY, JSON.stringify({ query: window.location.search, y: Math.round(window.scrollY) }));
+}, true);
+
+// Returning through "Back to Catalog" is a fresh page load, so put the visitor
+// back where they were. (The browser Back button restores scroll by itself.)
+function restoreScrollAfterReturn() {
+    if (storeGet(RETURN_KEY) !== '1') return;
+    storeDel(RETURN_KEY);
+    try {
+        const saved = JSON.parse(storeGet(SCROLL_KEY) || 'null');
+        if (saved && saved.query === window.location.search) {
+            requestAnimationFrame(() => window.scrollTo(0, saved.y));
+        }
+    } catch (e) {}
 }
 
 // Live search (300ms debounce)
@@ -467,6 +510,7 @@ function escapeHtml(text) {
 }
 
 readInitialParams();
+restoreScrollAfterReturn();
 </script>
 
 <style>

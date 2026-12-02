@@ -50,139 +50,79 @@ class BookImportService
         return $validation;
     }
 
-    /**
-     * Perform the actual import of normalized books into the database.
-     *
-     * Logic:
-     *  1. If accession_number is empty/null, auto-generate an "ACC-{RANDOM}" placeholder
-     *     ensuring uniqueness against existing records.
-     *  2. Before creating a new Book record, check if a book with the same ISBN
-     *     or Title (case-insensitive) already exists in the database.
-     *  3. If the book exists: DO NOT create a duplicate Book record. Instead, add
-     *     the copies to the existing Book record, append the new accession number,
-     *     and update inventory so it immediately reflects in the "Copies & Physical Inventory" tab.
-     *  4. If the book does NOT exist: create a new Book record.
-     */
-    public function executeImport(array $groupedBooks, ?string $adminUser = 'Admin'): array
-    {
-        return DB::transaction(function () use ($groupedBooks, $adminUser) {
-            $importedCount    = 0;
-            $updatedCount     = 0;
-            $totalCopiesAdded = 0;
+    /** What to do when an imported row matches a book already in the catalog (same ISBN or title). */
+    public const DUPLICATE_SKIP   = 'skip';        // leave the existing book alone
+    public const DUPLICATE_ADD    = 'add_copies';  // add the row's copies to the existing book (previous behaviour)
+    public const DUPLICATE_UPDATE = 'update';      // overwrite the existing book's details with the file's values
+    public const DUPLICATE_MODES  = [self::DUPLICATE_SKIP, self::DUPLICATE_ADD, self::DUPLICATE_UPDATE];
 
-            $collectionTypes = CollectionType::whereNull('archived_at')->get()->keyBy('id');
-            $collectionMap   = $collectionTypes->pluck('id', 'name')->toArray();
-            $defaultCollId   = !empty($collectionMap) ? reset($collectionMap) : null;
+    /**
+     * Import the validated, grouped rows from preview().
+     *
+     *  - A row matches an existing book by ISBN, then title (case-insensitive),
+     *    then a real accession number. $duplicateMode decides what happens then.
+     *  - New books get the file's copies; if the file has none, $defaultCopies;
+     *    if that is blank too, the collection's minimum (3 for research, else 1).
+     *    Research books never get fewer than CollectionType::RESEARCH_MIN_COPIES.
+     *  - New books get an ACC- placeholder when the file has no accession number,
+     *    and the next PREFIX-N barcode (BarcodeGenerator).
+     */
+    public function executeImport(
+        array $groupedBooks,
+        ?string $adminUser = 'Admin',
+        string $duplicateMode = self::DUPLICATE_ADD,
+        ?int $defaultCopies = null
+    ): array {
+        if (!in_array($duplicateMode, self::DUPLICATE_MODES, true)) {
+            throw new \InvalidArgumentException("Unknown duplicate mode \"{$duplicateMode}\".");
+        }
+
+        return DB::transaction(function () use ($groupedBooks, $adminUser, $duplicateMode, $defaultCopies) {
+            $counts = ['imported' => 0, 'copies_added' => 0, 'updated' => 0, 'skipped' => 0];
+            $totalCopiesAdded = 0;
+            $types = CollectionType::whereNull('archived_at')->get();
 
             foreach ($groupedBooks as $item) {
-                $collName = $item['collection'] ?? 'General';
-                $collId   = $collectionMap[$collName] ?? $defaultCollId;
-                $copies   = max(1, (int) ($item['copies'] ?? 1));
+                $collName   = trim((string) ($item['collection'] ?? '')) ?: null;
+                $type       = $collName ? $types->first(fn ($t) => strcasecmp($t->name, $collName) === 0) : null;
+                $fileCopies = isset($item['copies']) && is_numeric($item['copies']) ? max(1, (int) $item['copies']) : null;
 
-                // 1. Auto-generate unique ACC- placeholder if accession_number is absent
-                $accessionNumber = !empty($item['accession_number']) ? trim($item['accession_number']) : null;
-                if (empty($accessionNumber)) {
-                    do {
-                        $accessionNumber = 'ACC-' . strtoupper(Str::random(8));
-                    } while (Book::where('accession_number', $accessionNumber)->exists());
-                }
+                $existingBook = $this->findExistingBook($item);
 
-                // 2. Check if a book with the same ISBN or Title already exists in the database
-                $existingBook = null;
-
-                // Check by ISBN first if available
-                $isbn = !empty($item['isbn']) ? trim($item['isbn']) : null;
-                if ($isbn) {
-                    $cleanIsbn = preg_replace('/[^0-9X]/i', '', $isbn);
-                    $existingBook = Book::where(function ($q) use ($isbn, $cleanIsbn) {
-                        $q->where('isbn', $isbn);
-                        if (!empty($cleanIsbn) && $cleanIsbn !== $isbn) {
-                            $q->orWhere('isbn', $cleanIsbn);
-                        }
-                    })->first();
-                }
-
-                // If not found by ISBN, check by Title (case-insensitive exact match)
-                if (!$existingBook && !empty($item['title'])) {
-                    $title = trim($item['title']);
-                    $existingBook = Book::whereRaw('LOWER(TRIM(title)) = ?', [strtolower($title)])->first();
-                }
-
-                // If not found by Title, check if explicit accession number matches an existing book
-                if (!$existingBook && $accessionNumber && !str_starts_with($accessionNumber, 'ACC-')) {
-                    $existingBook = Book::where('accession_number', $accessionNumber)->first();
-                }
-
-                // 3. Existing Book found: add copy/inventory to the existing record
                 if ($existingBook) {
-                    $existingBook->copies = (int) ($existingBook->copies ?? 0) + $copies;
-
-                    // Restore available status if it was out of stock/borrowed
-                    if ($existingBook->copies > 0 && !in_array($existingBook->status, ['condemned', 'archived'])) {
-                        $existingBook->status = 'available';
+                    if ($duplicateMode === self::DUPLICATE_SKIP) {
+                        $counts['skipped']++;
+                        continue;
                     }
 
-                    // Leave original accession_number intact; only assign if existing was empty
-                    if (empty($existingBook->accession_number) && $accessionNumber) {
-                        $existingBook->accession_number = $accessionNumber;
+                    if ($duplicateMode === self::DUPLICATE_UPDATE) {
+                        $this->overwriteExistingBook($existingBook, $item, $type, $fileCopies, $adminUser);
+                        $counts['updated']++;
+                        continue;
                     }
 
-                    // Fill in any missing metadata
-                    if (empty($existingBook->isbn) && !empty($item['isbn'])) {
-                        $existingBook->isbn = $item['isbn'];
-                    }
-                    if (empty($existingBook->loc_number) && (!empty($item['call_number']) || !empty($item['loc_number']))) {
-                        $existingBook->loc_number = $item['call_number'] ?? $item['loc_number'];
-                    }
-                    if (empty($existingBook->shelf_location) && !empty($item['shelf_location'])) {
-                        $existingBook->shelf_location = $item['shelf_location'];
-                    }
-                    if (empty($existingBook->publisher) && !empty($item['publisher'])) {
-                        $existingBook->publisher = $item['publisher'];
-                    }
-                    if (empty($existingBook->publication_year) && !empty($item['publication_year'])) {
-                        $existingBook->publication_year = $item['publication_year'];
-                    }
-                    if (empty($existingBook->edition) && !empty($item['edition'])) {
-                        $existingBook->edition = $item['edition'];
-                    }
-                    if (empty($existingBook->subject) && !empty($item['subject'])) {
-                        $existingBook->subject = $item['subject'];
-                    }
-
-                    $existingBook->save();
-
-                    $updatedCount++;
+                    // DUPLICATE_ADD: add this row's copies (1 when the file doesn't say) to the shelf count.
+                    $copies = $fileCopies ?? 1;
+                    $this->addCopiesToExistingBook($existingBook, $item, $copies, $adminUser);
+                    $counts['copies_added']++;
                     $totalCopiesAdded += $copies;
-
-                    AuditLogger::log('book_copy_added', 'Added ' . $copies . ' copy/copies to existing book "' . $existingBook->title . '" (Acc: ' . ($existingBook->accession_number ?? 'N/A') . ', Total Copies: ' . $existingBook->copies . ')', [
-                        'book_id'          => $existingBook->id,
-                        'affected_book'    => $existingBook->title,
-                        'accession_number' => $existingBook->accession_number,
-                        'copies_added'     => $copies,
-                        'total_copies'     => $existingBook->copies,
-                        'imported_by'      => $adminUser,
-                    ], 'books');
-
                     continue;
                 }
 
-                // 4. Brand new book: create record. Research works start with at least 3 copies.
-                $copies  = max($copies, $collectionTypes->get($collId)?->minCopies() ?? 1);
-                $barcode = $item['barcode'] ?? null;
-                if (!$barcode) {
-                    $barcode = $this->generateNextBarcode($collName);
-                }
+                // Brand new book. Copies: the file's count, else the admin's default, else the
+                // collection minimum; research works never go below 3.
+                $minimum = $type?->minCopies() ?? 1;
+                $copies  = max($fileCopies ?? $defaultCopies ?? $minimum, $minimum);
 
                 $book = Book::create([
                     'title'              => $item['title'],
                     'author'             => $item['author'] ?? 'Unknown',
                     'isbn'               => $item['isbn'] ?? null,
-                    'accession_number'   => $accessionNumber,
+                    'accession_number'   => $this->accessionFor($item),
                     'loc_number'         => $item['call_number'] ?? $item['loc_number'] ?? null,
-                    'barcode'            => $barcode,
-                    'collection'         => $collName,
-                    'collection_type_id' => $collId,
+                    'barcode'            => $item['barcode'] ?? BarcodeGenerator::next($type?->name ?? $collName),
+                    'collection'         => $type?->name ?? $collName,
+                    'collection_type_id' => $type?->id,
                     'shelf_location'     => $item['shelf_location'] ?? null,
                     'publisher'          => $item['publisher'] ?? null,
                     'publication_year'   => $item['publication_year'] ?? null,
@@ -193,7 +133,7 @@ class BookImportService
                     'is_new_acquisition' => true,
                 ]);
 
-                $importedCount++;
+                $counts['imported']++;
                 $totalCopiesAdded += $copies;
 
                 AuditLogger::log('book_imported', 'Imported book "' . $book->title . '" with ' . $copies . ' copies (Acc: ' . $book->accession_number . ')', [
@@ -205,15 +145,160 @@ class BookImportService
                 ], 'books');
             }
 
-            $totalProcessed = $importedCount + $updatedCount;
             return [
                 'success'            => true,
-                'imported_titles'    => $importedCount,
-                'updated_titles'     => $updatedCount,
+                'duplicate_mode'     => $duplicateMode,
+                'imported_titles'    => $counts['imported'],
+                'updated_titles'     => $counts['copies_added'] + $counts['updated'],
+                'copies_added_titles'=> $counts['copies_added'],
+                'overwritten_titles' => $counts['updated'],
+                'skipped_titles'     => $counts['skipped'],
                 'total_copies_added' => $totalCopiesAdded,
-                'message'            => "Successfully processed {$totalProcessed} title(s): {$importedCount} new title(s), {$updatedCount} existing title(s) updated with copies ({$totalCopiesAdded} total copies added).",
+                'message'            => $this->importSummary($counts, $totalCopiesAdded),
             ];
         });
+    }
+
+    /** Same matching as before: ISBN (raw or digits only), then exact title, then a real accession number. */
+    protected function findExistingBook(array $item): ?Book
+    {
+        $isbn = !empty($item['isbn']) ? trim($item['isbn']) : null;
+        if ($isbn) {
+            $cleanIsbn = preg_replace('/[^0-9X]/i', '', $isbn);
+            $book = Book::where(function ($q) use ($isbn, $cleanIsbn) {
+                $q->where('isbn', $isbn);
+                if (!empty($cleanIsbn) && $cleanIsbn !== $isbn) {
+                    $q->orWhere('isbn', $cleanIsbn);
+                }
+            })->first();
+            if ($book) {
+                return $book;
+            }
+        }
+
+        if (!empty($item['title'])) {
+            $book = Book::whereRaw('LOWER(TRIM(title)) = ?', [strtolower(trim($item['title']))])->first();
+            if ($book) {
+                return $book;
+            }
+        }
+
+        $accession = trim((string) ($item['accession_number'] ?? ''));
+        if ($accession !== '' && !str_starts_with($accession, 'ACC-')) {
+            return Book::where('accession_number', $accession)->first();
+        }
+
+        return null;
+    }
+
+    /** The file's accession number, or a unique ACC-XXXXXXXX placeholder. */
+    protected function accessionFor(array $item): string
+    {
+        $accession = trim((string) ($item['accession_number'] ?? ''));
+        if ($accession !== '') {
+            return $accession;
+        }
+        do {
+            $accession = 'ACC-' . strtoupper(Str::random(8));
+        } while (Book::withTrashed()->where('accession_number', $accession)->exists());
+
+        return $accession;
+    }
+
+    /** "Add as a new copy": raise the shelf count and fill in details the record is missing. */
+    protected function addCopiesToExistingBook(Book $book, array $item, int $copies, ?string $adminUser): void
+    {
+        $book->copies = (int) ($book->copies ?? 0) + $copies;
+        if ($book->copies > 0 && !in_array($book->status, ['condemned', 'archived'])) {
+            $book->status = 'available';
+        }
+
+        if (empty($book->accession_number) && !empty($item['accession_number'])) {
+            $book->accession_number = $item['accession_number'];
+        }
+        foreach (['isbn', 'shelf_location', 'publisher', 'publication_year', 'edition', 'subject'] as $field) {
+            if (empty($book->{$field}) && !empty($item[$field])) {
+                $book->{$field} = $item[$field];
+            }
+        }
+        if (empty($book->loc_number) && (!empty($item['call_number']) || !empty($item['loc_number']))) {
+            $book->loc_number = $item['call_number'] ?? $item['loc_number'];
+        }
+        $book->save();
+
+        AuditLogger::log('book_copy_added', 'Added ' . $copies . ' copy/copies to existing book "' . $book->title . '" (Acc: ' . ($book->accession_number ?? 'N/A') . ', Total Copies: ' . $book->copies . ')', [
+            'book_id'          => $book->id,
+            'affected_book'    => $book->title,
+            'accession_number' => $book->accession_number,
+            'copies_added'     => $copies,
+            'total_copies'     => $book->copies,
+            'imported_by'      => $adminUser,
+        ], 'books');
+    }
+
+    /**
+     * "Overwrite / update": every value the file provides replaces the record's
+     * value. Blank cells never erase existing data, and the accession number and
+     * barcode stay as they are (they identify the physical book).
+     *
+     * `copies` is the number on the shelf (borrowing lowers it), so a copies value
+     * in the file is read as copies owned: copies on loan are subtracted.
+     */
+    protected function overwriteExistingBook(Book $book, array $item, ?CollectionType $type, ?int $fileCopies, ?string $adminUser): void
+    {
+        $values = [
+            'title'            => $item['title'] ?? null,
+            'author'           => $item['author'] ?? null,
+            'isbn'             => $item['isbn'] ?? null,
+            'loc_number'       => $item['call_number'] ?? $item['loc_number'] ?? null,
+            'shelf_location'   => $item['shelf_location'] ?? null,
+            'publisher'        => $item['publisher'] ?? null,
+            'publication_year' => $item['publication_year'] ?? null,
+            'edition'          => $item['edition'] ?? null,
+            'subject'          => $item['subject'] ?? null,
+        ];
+        $changes = array_filter($values, fn ($v) => $v !== null && trim((string) $v) !== '');
+
+        if ($type) {
+            $changes['collection_type_id'] = $type->id;
+            $changes['collection']         = $type->name;
+        }
+        if (empty($book->accession_number) && !empty($item['accession_number'])) {
+            $changes['accession_number'] = $item['accession_number'];
+        }
+        if ($fileCopies !== null) {
+            $onLoan = $book->usages()->where('status', 'active')->count();
+            $changes['copies'] = max(0, $fileCopies - $onLoan);
+            if ($changes['copies'] > 0 && !in_array($book->status, ['condemned', 'archived'])) {
+                $changes['status'] = 'available';
+            }
+        }
+
+        $before = $book->only(array_keys($changes));
+        $book->fill($changes)->save();
+
+        AuditLogger::log('book_import_updated', 'Updated existing book "' . $book->title . '" from an import file', [
+            'book_id'       => $book->id,
+            'affected_book' => $book->title,
+            'changed'       => array_keys(array_diff_assoc(array_map('strval', $changes), array_map('strval', $before))),
+            'imported_by'   => $adminUser,
+        ], 'books');
+    }
+
+    protected function importSummary(array $counts, int $totalCopiesAdded): string
+    {
+        $parts = ["{$counts['imported']} new title(s) imported"];
+        if ($counts['copies_added']) {
+            $parts[] = "{$counts['copies_added']} existing title(s) got extra copies";
+        }
+        if ($counts['updated']) {
+            $parts[] = "{$counts['updated']} existing title(s) updated";
+        }
+        if ($counts['skipped']) {
+            $parts[] = "{$counts['skipped']} duplicate(s) skipped";
+        }
+
+        return implode(', ', $parts) . " ({$totalCopiesAdded} copies added).";
     }
 
     /**
@@ -297,7 +382,8 @@ class BookImportService
                 ];
             }
 
-            $copies = isset($row['copies']) && is_numeric($row['copies']) ? max(1, (int) $row['copies']) : 1;
+            // null = the file doesn't say; the import's "Default copies" setting decides later.
+            $copies = isset($row['copies']) && is_numeric($row['copies']) ? max(1, (int) $row['copies']) : null;
 
             // Check if title or ISBN already exists in DB
             $isExistingBookInDb = false;
@@ -312,12 +398,12 @@ class BookImportService
             $normalized[] = [
                 'row_index'        => $rowNum,
                 'title'            => $title,
-                'author'           => trim($row['author'] ?? '') ?: 'Unknown',
+                'author'           => trim($row['author'] ?? '') ?: null, // "Unknown" is filled in for new books only
                 'isbn'             => $isbn ?: null,
                 'accession_number' => $accNum ?: null, // empty string → null → auto ACC- at import
                 'db_duplicate'     => $dbDup,
                 'is_existing_book' => $isExistingBookInDb,
-                'collection'       => trim($row['collection'] ?? '') ?: 'General',
+                'collection'       => trim($row['collection'] ?? '') ?: null,
                 'shelf_location'   => trim($row['shelf_location'] ?? '') ?: null,
                 'call_number'      => trim($row['call_number'] ?? '') ?: null,
                 'publisher'        => trim($row['publisher'] ?? '') ?: null,
@@ -344,8 +430,9 @@ class BookImportService
             if (!isset($grouped[$key])) {
                 $grouped[$key] = $bookItem;
             } else {
-                // Increment copies
-                $grouped[$key]['copies'] += $bookItem['copies'];
+                // Several rows for one title list its copies one by one: a row without
+                // a copies value counts as one copy.
+                $grouped[$key]['copies'] = ($grouped[$key]['copies'] ?? 1) + ($bookItem['copies'] ?? 1);
                 if (!empty($bookItem['is_existing_book'])) {
                     $grouped[$key]['is_existing_book'] = true;
                 }
@@ -356,12 +443,16 @@ class BookImportService
             }
         }
 
+        $groupedList = array_values($grouped);
+
         return [
             'valid'                => true,
             'errors'               => [],
             'total_rows'           => count($rawRows),
             'unique_titles_count'  => count($grouped),
-            'total_copies_count'   => array_sum(array_column(array_values($grouped), 'copies')),
+            'total_copies_count'   => array_sum(array_map(fn ($b) => $b['copies'] ?? 0, $groupedList)),
+            'existing_count'       => count(array_filter($groupedList, fn ($b) => !empty($b['is_existing_book']))),
+            'default_copies_count' => count(array_filter($groupedList, fn ($b) => $b['copies'] === null)),
             'grouped_books'        => array_values($grouped),
             'preview_sample'       => array_slice(array_values($grouped), 0, 10),
         ];
@@ -581,13 +672,5 @@ class BookImportService
         }
 
         return $entries;
-    }
-
-    /**
-     * Helper to compute next barcode sequence.
-     */
-    protected function generateNextBarcode(string $collection): string
-    {
-        return BarcodeGenerator::next($collection);
     }
 }

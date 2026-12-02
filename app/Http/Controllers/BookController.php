@@ -636,14 +636,35 @@ class BookController extends Controller
     public function importProcess(Request $request, \App\Services\BookImportService $importService)
     {
         $request->validate([
-            'books' => 'required|array|min:1',
-            'books.*.title' => 'required|string',
+            'books'          => 'required|array|min:1',
+            'books.*.title'  => 'required|string',
+            // What to do when a row matches a book already in the catalog (same ISBN or title)
+            'duplicate_mode' => 'nullable|in:' . implode(',', \App\Services\BookImportService::DUPLICATE_MODES),
+            // Copies for new books whose row has no copies value; blank = 3 for research, 1 otherwise
+            'default_copies' => 'nullable|integer|min:1|max:500',
         ]);
 
         $adminUser = auth()->user()->name ?? auth()->user()->email ?? 'Admin';
-        $result = $importService->executeImport($request->books, $adminUser);
+        $result = $importService->executeImport(
+            $request->input('books'),
+            $adminUser,
+            $request->input('duplicate_mode') ?: \App\Services\BookImportService::DUPLICATE_ADD,
+            $request->filled('default_copies') ? (int) $request->input('default_copies') : null,
+        );
 
         return response()->json($result);
+    }
+
+    // ==============================
+    // EXPORT CATALOG (CSV / Excel / PDF)
+    // ==============================
+    public function export(string $format, \App\Services\BookCatalogExporter $exporter)
+    {
+        AuditLogger::log('book_catalog_exported', 'Exported the book catalog as ' . strtoupper($format), [
+            'format' => $format,
+        ], 'books');
+
+        return $exporter->download($format);
     }
 
     // ==============================

@@ -210,6 +210,102 @@
 .data-table tbody tr:nth-child(even) { background: #fafafa; }
 .data-table tbody tr:hover { background: #FEFCE8; }
 
+/* ── Export menu ─────────────────────────────────── */
+.export-menu { position: relative; }
+.export-menu > summary { list-style: none; cursor: pointer; }
+.export-menu > summary::-webkit-details-marker { display: none; }
+.export-menu-list {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 30;
+    min-width: 210px;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow-md);
+    padding: 6px;
+}
+.export-menu-list a {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 9px 12px;
+    border-radius: 7px;
+    color: var(--text);
+    text-decoration: none;
+    font-size: 0.875rem;
+}
+.export-menu-list a span { color: var(--text-muted); font-size: 0.75rem; }
+.export-menu-list a:hover,
+.export-menu-list a:focus-visible { background: #FEFCE8; outline: none; }
+
+/* ── Import options (duplicates + default copies) ── */
+.import-options {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr;
+    gap: 14px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+}
+.import-options label { display: block; font-size: 0.8rem; font-weight: 700; color: #0f172a; margin-bottom: 6px; }
+.import-options select,
+.import-options input {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 0.875rem;
+    background: #fff;
+    color: #0f172a;
+}
+.import-options small { display: block; margin-top: 5px; color: #475569; font-size: 0.75rem; line-height: 1.4; }
+.dup-badge {
+    display: inline-block;
+    margin-left: 6px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid #fde68a;
+    background: #fef3c7;
+    color: #92400e;
+}
+@media (max-width: 640px) { .import-options { grid-template-columns: 1fr; } }
+
+/* ── Cover thumbnail + call number (Books tab) ───── */
+.cover-thumb {
+    position: relative;
+    width: 40px;
+    height: 56px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #f3f0ee;
+    border: 1px solid var(--border);
+    color: #b9a8a8;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+/* The photo sits on top of the book icon; if it fails to load it is removed and the icon shows. */
+.cover-thumb img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.call-no {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.78rem;
+    color: var(--text);
+    white-space: nowrap;
+}
+.call-no.is-empty { color: var(--text-muted); }
+
 /* ── Status Badges ───────────────────────────────── */
 .badge-available, .badge-archived, .badge-condemned, .badge-borrowed, .badge-reserved {
     display: inline-block;
@@ -399,6 +495,7 @@
     .books-page { padding: 0 0.5rem; }
     .page-header h1 { font-size: 1.4rem; }
     .data-table th, .data-table td { padding: 8px; font-size: 0.75rem; }
+    .cover-thumb { width: 32px; height: 44px; }
     .filter-sort-bar { gap: 8px; padding: 12px; }
     .stats-row { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
     .tab-pill { padding: 8px 14px; font-size: 0.82rem; }
@@ -421,6 +518,18 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
                 Import Books (CSV / Excel)
             </button>
+            <details class="export-menu" id="exportMenu">
+                <summary class="btn-primary" style="background:#fff; color:var(--pup-maroon); border:1px solid var(--pup-maroon);">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+                    Export Catalog
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </summary>
+                <div class="export-menu-list" role="menu">
+                    <a role="menuitem" href="{{ route('admin.books.export', 'xlsx') }}"><strong>Excel</strong><span>.xlsx, every column</span></a>
+                    <a role="menuitem" href="{{ route('admin.books.export', 'csv') }}"><strong>CSV</strong><span>.csv, every column</span></a>
+                    <a role="menuitem" href="{{ route('admin.books.export', 'pdf') }}"><strong>PDF</strong><span>printable summary</span></a>
+                </div>
+            </details>
             <a href="/admin/archive-scanner" class="btn-primary" style="background:var(--pup-maroon); color:white;">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h.01M11 7h.01M15 7h.01M7 11h10M7 15h7"/></svg>
                 Batch Scan &amp; Archive
@@ -570,8 +679,9 @@
                                 <th style="width:38px; text-align:center;">
                                     <input type="checkbox" id="selectAllBooks" onchange="toggleSelectAllBooks(this)" title="Select all visible books" style="cursor:pointer; width:16px; height:16px; accent-color:#FFC72C;">
                                 </th>
-                                <th style="white-space:nowrap;">Accession No.</th>
+                                <th style="width:64px;">Cover</th>
                                 <th>Title</th>
+                                <th style="white-space:nowrap;">Call No.</th>
                                 <th>Author</th>
                                 <th>Collection</th>
                                 <th>Status</th>
@@ -589,7 +699,7 @@
                             data-author="{{ strtolower($book->author ?? '') }}"
                             data-isbn="{{ strtolower($book->isbn ?? '') }}"
                             data-accession="{{ strtolower($book->accession_number ?? '') }}"
-                            data-callno="{{ strtolower($book->call_number ?? '') }}"
+                            data-callno="{{ strtolower($book->loc_number ?? '') }}"
                             data-collection="{{ strtolower($book->collection ?? '') }}"
                             data-status="{{ $bookStatus }}"
                             data-year="{{ $book->publication_year ?? 0 }}"
@@ -603,19 +713,30 @@
                                     data-author="{{ addslashes($book->author ?? '') }}"
                                     data-accession="{{ addslashes($book->accession_number ?? '') }}"
                                     data-isbn="{{ addslashes($book->isbn ?? '') }}"
-                                    data-callno="{{ addslashes($book->call_number ?? '') }}"
+                                    data-callno="{{ addslashes($book->loc_number ?? '') }}"
                                     onchange="updateSelectedBooksCount()"
                                     @if($isCondemned) disabled title="Condemned books cannot be selected or printed" style="cursor:not-allowed; width:16px; height:16px; opacity:0.35;" @else style="cursor:pointer; width:16px; height:16px; accent-color:#800000;" @endif>
                             </td>
-                            <td style="white-space:nowrap; vertical-align:middle;">
-                                <span class="badge" style="background:rgba(128,0,0,0.08); color:var(--pup-maroon); padding:4px 8px; border-radius:6px; font-family:monospace; font-weight:700; font-size:0.8rem; border:1px solid rgba(128,0,0,0.18);">
-                                    {{ $book->accession_number ?? '—' }}
-                                </span>
+                            <td>
+                                <div class="cover-thumb">
+                                    {{-- Placeholder book icon; the cover photo (if any) covers it. --}}
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                                    @if($book->title_cover_image_path)
+                                        <img src="{{ asset('storage/' . $book->title_cover_image_path) }}" alt="Cover of {{ $book->title }}" loading="lazy" onerror="this.remove()">
+                                    @endif
+                                </div>
                             </td>
                             <td>
                                 <span style="font-weight:600; color:var(--pup-maroon);">{{ $book->title }}</span>
                                 @if($book->isbn)
                                     <small style="display:block; color:var(--text-muted); font-size:0.72rem; margin-top:2px;">ISBN: {{ $book->isbn }}</small>
+                                @endif
+                            </td>
+                            <td>
+                                @if($book->loc_number)
+                                    <span class="call-no">{{ $book->loc_number }}</span>
+                                @else
+                                    <span class="call-no is-empty">—</span>
                                 @endif
                             </td>
                             <td>{{ $book->author ?? '—' }}</td>
@@ -677,7 +798,7 @@
 
                                     @if(!$book->is_condemned && $book->status !== 'condemned' && $book->status !== 'archived')
                                         {{-- Print QR Code --}}
-                                        <button type="button" class="action-btn btn-print" onclick="printSingleBookQr({{ $book->id }}, '{{ addslashes($book->title) }}', '{{ addslashes($book->author ?? '') }}', '{{ addslashes($book->accession_number ?? '') }}', '{{ addslashes($book->call_number ?? '') }}')" title="Print QR Code Label">
+                                        <button type="button" class="action-btn btn-print" onclick="printSingleBookQr({{ $book->id }}, '{{ addslashes($book->title) }}', '{{ addslashes($book->author ?? '') }}', '{{ addslashes($book->accession_number ?? '') }}', '{{ addslashes($book->loc_number ?? '') }}')" title="Print QR Code Label">
                                             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
                                             Print QR
                                         </button>
@@ -1439,7 +1560,24 @@ function prepareCondemnModalReason() {
                         <span style="background:#bbf7d0; color:#14532d; font-weight:800; padding:5px 14px; border-radius:20px; font-size:0.82rem; border:1px solid #86efac;">✓ File Validated Successfully</span>
                     </div>
                     <div style="font-size:0.88rem; color:#0f172a; font-weight:700;">
-                        <strong><span id="previewUniqueTitles">0</span></strong> titles (<strong id="previewTotalCopies">0</strong> total copies)
+                        <strong><span id="previewUniqueTitles">0</span></strong> titles<span id="previewCopiesNote"></span>
+                    </div>
+                </div>
+
+                <div class="import-options">
+                    <div>
+                        <label for="importDuplicateMode">If a book is already in the catalog (same ISBN or title)</label>
+                        <select id="importDuplicateMode" onchange="refreshDuplicateBadges()">
+                            <option value="add_copies" selected>Add as new copies (raise the copy count)</option>
+                            <option value="skip">Skip it (leave the existing book unchanged)</option>
+                            <option value="update">Overwrite / update the existing record</option>
+                        </select>
+                        <small id="importDuplicateHint"></small>
+                    </div>
+                    <div>
+                        <label for="importDefaultCopies">Default copies for new books</label>
+                        <input type="number" id="importDefaultCopies" min="1" max="500" step="1" inputmode="numeric" placeholder="Auto">
+                        <small>Used when a row has no copies value. Auto gives 3 for Research and Innovation and 1 for other collections. Research works never get fewer than 3.</small>
                     </div>
                 </div>
 
@@ -1475,6 +1613,34 @@ function prepareCondemnModalReason() {
 
 <script>
 var parsedGroupedBooks = window.parsedGroupedBooks || [];
+var importExistingCount = 0;
+
+// What each "already in the catalog" choice does, shown under the dropdown and as row badges.
+const DUPLICATE_MODE_TEXT = {
+    add_copies: { badge: 'Existing: +copies', hint: "The row's copies are added to the existing book's count (1 if the row has no count)." },
+    skip:       { badge: 'Existing: skipped', hint: 'Rows that match an existing book are ignored. Only new titles are imported.' },
+    update:     { badge: 'Existing: update',  hint: "The existing record takes the file's details. Blank cells keep the old value. A copies value is the total owned: copies on loan are subtracted." },
+};
+
+function refreshDuplicateBadges() {
+    const mode = document.getElementById('importDuplicateMode').value;
+    const text = DUPLICATE_MODE_TEXT[mode];
+    const hint = document.getElementById('importDuplicateHint');
+    hint.textContent = (importExistingCount
+        ? `${importExistingCount} title(s) in this file are already in the catalog. `
+        : 'No title in this file is in the catalog yet. ') + text.hint;
+    document.querySelectorAll('#importPreviewTbody .dup-badge').forEach(b => { b.textContent = text.badge; });
+}
+
+// Close the Export menu when clicking elsewhere or pressing Escape.
+document.addEventListener('click', (e) => {
+    const menu = document.getElementById('exportMenu');
+    if (menu && menu.open && !menu.contains(e.target)) menu.open = false;
+});
+document.addEventListener('keydown', (e) => {
+    const menu = document.getElementById('exportMenu');
+    if (e.key === 'Escape' && menu && menu.open) menu.open = false;
+});
 
 function openImportModal() {
     const m = document.getElementById('importBooksModal');
@@ -1491,6 +1657,9 @@ function closeImportModal() {
 
 function resetImportState() {
     parsedGroupedBooks = [];
+    importExistingCount = 0;
+    document.getElementById('importDuplicateMode').value = 'add_copies';
+    document.getElementById('importDefaultCopies').value = '';
     document.getElementById('importFileInput').value = '';
     document.getElementById('selectedFileName').style.display = 'none';
     document.getElementById('importErrorAlert').style.display = 'none';
@@ -1554,22 +1723,28 @@ async function uploadAndPreview() {
 
         // Success preview
         parsedGroupedBooks = data.grouped_books || [];
+        importExistingCount = data.existing_count || 0;
         document.getElementById('previewUniqueTitles').textContent = data.unique_titles_count || parsedGroupedBooks.length;
-        document.getElementById('previewTotalCopies').textContent = data.total_copies_count || parsedGroupedBooks.length;
+        const defaultCount = data.default_copies_count || 0;
+        document.getElementById('previewCopiesNote').textContent =
+            ` (${data.total_copies_count || 0} copies listed` +
+            (defaultCount ? `; ${defaultCount} without a count use the default)` : ')');
 
+        // Values come from the uploaded file, so they are escaped before display.
         const tbody = document.getElementById('importPreviewTbody');
         tbody.innerHTML = (data.preview_sample || []).map((b, idx) => `
             <tr style="border-bottom:1px solid #e2e8f0; background:${idx % 2 === 1 ? '#fafafa' : '#ffffff'};">
                 <td style="padding:10px 14px; font-weight:normal; color:#0f172a;">
-                    ${b.title}
-                    ${b.is_existing_book ? '<span style="display:inline-block; margin-left:6px; background:#fef3c7; color:#92400e; font-size:0.7rem; font-weight:600; padding:2px 7px; border-radius:4px; border:1px solid #fde68a;">Existing (+copy)</span>' : ''}
+                    ${escapeHtml(b.title)}
+                    ${b.is_existing_book ? '<span class="dup-badge"></span>' : ''}
                 </td>
-                <td style="padding:10px 14px; font-weight:normal; color:#0f172a;">${b.author || '—'}</td>
-                <td style="padding:10px 14px; font-family:monospace; font-weight:normal; color:#800000;">${b.accession_number || b.barcode || 'Auto (ACC-)'}</td>
-                <td style="padding:10px 14px; font-weight:normal; color:#0f172a;">${b.collection || 'General'}</td>
-                <td style="padding:10px 14px; text-align:right; font-weight:normal; color:#0f172a;">${b.copies}</td>
+                <td style="padding:10px 14px; font-weight:normal; color:#0f172a;">${escapeHtml(b.author || '—')}</td>
+                <td style="padding:10px 14px; font-family:monospace; font-weight:normal; color:#800000;">${escapeHtml(b.accession_number || b.barcode || 'Auto (ACC-)')}</td>
+                <td style="padding:10px 14px; font-weight:normal; color:#0f172a;">${escapeHtml(b.collection || '—')}</td>
+                <td style="padding:10px 14px; text-align:right; font-weight:normal; color:${b.copies == null ? '#64748b' : '#0f172a'};">${b.copies == null ? 'Default' : escapeHtml(b.copies)}</td>
             </tr>
         `).join('');
+        refreshDuplicateBadges();
 
         document.getElementById('importPreviewSection').style.display = 'block';
         btn.style.display = 'none';
@@ -1587,6 +1762,19 @@ async function confirmImportExecution() {
         return;
     }
 
+    const duplicateMode = document.getElementById('importDuplicateMode').value;
+    const defaultInput = document.getElementById('importDefaultCopies');
+    const defaultCopies = defaultInput.value.trim();
+    if (defaultCopies !== '' && !(Number.isInteger(+defaultCopies) && +defaultCopies >= 1 && +defaultCopies <= 500)) {
+        alert('Default copies must be a whole number from 1 to 500, or left blank for Auto.');
+        defaultInput.focus();
+        return;
+    }
+    if (duplicateMode === 'update' && importExistingCount > 0 &&
+        !confirm(`${importExistingCount} book(s) already in the catalog will be overwritten with the file's values. Continue?`)) {
+        return;
+    }
+
     const btn = document.getElementById('btnProcessImport');
     btn.disabled = true;
     btn.textContent = 'Importing books...';
@@ -1599,12 +1787,17 @@ async function confirmImportExecution() {
                 'Accept': 'application/json',
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ books: parsedGroupedBooks })
+            body: JSON.stringify({
+                books: parsedGroupedBooks,
+                duplicate_mode: duplicateMode,
+                default_copies: defaultCopies === '' ? null : parseInt(defaultCopies, 10),
+            })
         });
 
         const data = await res.json();
         if (!res.ok) {
-            throw new Error(data.message || 'Import failed.');
+            const firstError = data.errors ? Object.values(data.errors).flat()[0] : null;
+            throw new Error(firstError || data.message || 'Import failed.');
         }
 
         alert(data.message || 'Books imported successfully!');

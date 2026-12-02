@@ -336,6 +336,9 @@ Route::get('/books/fetch-by-callnumber/{callNumber}', [BookController::class, 'f
     })->name('books.print-label');
 
     Route::post('/books/print-qr', [BookController::class, 'printQr'])->name('books.print-qr');
+    Route::get('/books/export/{format}', [BookController::class, 'export'])
+        ->whereIn('format', \App\Services\BookCatalogExporter::FORMATS)
+        ->name('books.export');
 
     // Trend Tracker
     Route::get('/trend-tracker', [TrendTrackerController::class, 'index'])->name('trend-tracker');
