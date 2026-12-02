@@ -1,0 +1,6 @@
+# Photo catalog import (tools/photo_import). Install into the project venv:
+#   venv\Scripts\python -m pip install -r tools\photo_import\requirements.txt
+pillow>=11.0
+pillow-heif>=0.21       # HEIC/HEIF decoding (bundles libheif; no Windows HEVC codec needed)
+opencv-python-headless>=4.10
+numpy>=2.0

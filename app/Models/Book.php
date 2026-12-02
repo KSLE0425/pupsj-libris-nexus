@@ -85,6 +85,15 @@ class Book extends Model
     return $this->hasMany(BookNotification::class);
 }
 
+    /**
+     * Every physical copy of this title, each with its own accession number.
+     * (Not named copies(): `copies` is the column counting copies on the shelf.)
+     */
+    public function physicalCopies()
+    {
+        return $this->hasMany(BookCopy::class)->orderBy('copy_number')->orderBy('id');
+    }
+
     public function tocImages()
     {
         return $this->hasMany(BookTocImage::class);
