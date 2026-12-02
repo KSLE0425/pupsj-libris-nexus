@@ -252,29 +252,8 @@ Route::get('/faculty-requests', function () {
 })->name('faculty.requests');
 
     // Books Management
-    Route::get('/books', function () {
-        // Paginated list for the main table (25 per page keeps the page lightweight)
-        $books = Book::with('course')
-            ->withCount(['reservations as pending_reservations_count' => fn($q) => $q->where('status', 'pending')])
-            ->orderBy('title')->paginate(25)->withQueryString();
-
-        // Aggregate totals computed across ALL books (not just the current page)
-        // so the stat cards always display the library-wide figures.
-        $allBooksStats = Book::selectRaw('
-            COUNT(*) as total_books,
-            SUM(copies) as total_copies,
-            SUM(CASE WHEN is_condemned = 1 OR status = \'condemned\' THEN 1 ELSE 0 END) as condemned_count,
-            SUM(CASE WHEN status = \'archived\' THEN 1 ELSE 0 END) as archived_count,
-            SUM(CASE WHEN status = \'available\' OR status = \'active\' THEN 1 ELSE 0 END) as available_count,
-            SUM(CASE WHEN status = \'borrowed\' THEN 1 ELSE 0 END) as borrowed_count
-        ')->first();
-
-        $collectionTypes = CollectionType::whereNull('archived_at')->orderBy('name')->get();
-        $courses         = Course::orderBy('name')->get();
-        $usages          = \App\Models\BookUsage::with(['book', 'student', 'faculty'])->orderByDesc('created_at')->get();
-
-        return view('books', compact('books', 'collectionTypes', 'courses', 'usages', 'allBooksStats'));
-    })->name('books');
+    Route::get('/books', [BookController::class, 'adminIndex'])->name('books');
+    Route::get('/books/matching-ids', [BookController::class, 'matchingIds'])->name('books.matching-ids');
 
     Route::get('/books/create', function () {
         $courses = Course::orderBy('name')->get();

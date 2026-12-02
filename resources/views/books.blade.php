@@ -3,23 +3,15 @@
 @section('title', 'Books')
 
 @php
-    if (!isset($usages))  { $usages  = collect([]); }
-    if (!isset($books))   { $books   = collect([]); }
-
-    // $booksArr holds only the current page items (for the table @foreach loops)
-    $booksArr = method_exists($books, 'getCollection') ? $books->getCollection() : collect($books);
-
-    // If the route supplied pre-computed global stats, use them; otherwise fall
-    // back to scanning the current page (graceful for any other route that
-    // renders this view without pagination).
-    $totalBooks     = isset($allBooksStats) ? (int) $allBooksStats->total_books    : $booksArr->count();
-    $totalCopies    = isset($allBooksStats) ? (int) $allBooksStats->total_copies   : $booksArr->sum('copies');
-    $availableCount = isset($allBooksStats) ? (int) $allBooksStats->available_count : $booksArr->filter(fn($b) => !$b->is_condemned && ($b->status === 'available' || $b->status === 'active'))->count();
-    $borrowedCount  = isset($allBooksStats) ? (int) $allBooksStats->borrowed_count  : $booksArr->where('status', 'borrowed')->count();
-    $condemnedCount = isset($allBooksStats) ? (int) $allBooksStats->condemned_count : $booksArr->filter(fn($b) => $b->is_condemned || $b->status === 'condemned')->count();
-    $archivedCount  = isset($allBooksStats) ? (int) $allBooksStats->archived_count  : $booksArr->where('status', 'archived')->count();
-
-    $activeBorrowCounts = $usages->where('status', 'active')->groupBy('book_id')->map->count();
+    // Library-wide totals for the stat cards; the tables below are filtered and
+    // paginated on the server (see App\Queries\AdminBookFilters).
+    $totalBooks     = (int) ($allBooksStats->total_books ?? 0);
+    $totalCopies    = (int) ($allBooksStats->total_copies ?? 0);
+    $availableCount = (int) ($allBooksStats->available_count ?? 0);
+    $borrowedCount  = (int) ($allBooksStats->borrowed_count ?? 0);
+    $condemnedCount = (int) ($allBooksStats->condemned_count ?? 0);
+    $archivedCount  = (int) ($allBooksStats->archived_count ?? 0);
+    $activeTab      = $activeTab ?? 'catalog';
 @endphp
 @section('content')
 <style>
@@ -126,6 +118,15 @@
     align-items: flex-end;
     box-shadow: var(--shadow);
 }
+.selection-banner {
+    padding: 10px 20px; background: #FFF8E1; border-bottom: 1px solid #FDE68A;
+    color: #5a0000; font-size: 0.85rem; text-align: center;
+}
+.link-btn {
+    background: none; border: none; padding: 0; font: inherit; font-weight: 700;
+    color: var(--pup-maroon, #800000); text-decoration: underline; cursor: pointer;
+}
+.link-btn:disabled { opacity: 0.6; cursor: progress; }
 .filter-group { flex: 1 1 155px; display: flex; flex-direction: column; gap: 4px; }
 .filter-label { font-size: 0.71rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
 .filter-input, .filter-select {
@@ -501,7 +502,8 @@
     .tab-pill { padding: 8px 14px; font-size: 0.82rem; }
 }
 </style>
-<div class="books-page">
+{{-- hx-history="false": HTMX must not keep a localStorage copy of this page; Back reloads it from the server with the filters in the URL. --}}
+<div class="books-page" hx-history="false">
 
     {{-- ── Header ──────────────────────────────────────── --}}
     <div class="page-header">
@@ -586,73 +588,82 @@
 
     {{-- ── Tab Navigation ───────────────────────────────── --}}
     <div class="books-tabs-nav">
-        <button type="button" class="tab-pill active" id="tabCatalogBtn" onclick="switchBookTab('catalog')">
+        <button type="button" class="tab-pill {{ $activeTab === 'catalog' ? 'active' : '' }}" id="tabCatalogBtn" onclick="switchBookTab('catalog')">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
             All Books
             <span class="pill-badge">{{ $totalBooks }}</span>
         </button>
-        <button type="button" class="tab-pill" id="tabCopiesBtn" onclick="switchBookTab('copies')">
+        <button type="button" class="tab-pill {{ $activeTab === 'copies' ? 'active' : '' }}" id="tabCopiesBtn" onclick="switchBookTab('copies')">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
             Copies & Inventory
             <span class="pill-badge" style="background:#800000; color:#fff;">{{ $totalCopies }} copies</span>
         </button>
     </div>
 
+    {{-- Which tab is open and each tab's current page travel with the other tab's
+         requests, so the URL always describes the whole view. --}}
+    <input type="hidden" id="booksTabInput" name="tab" value="{{ $activeTab }}">
+    <input type="hidden" id="catalogPageInput" name="page" value="{{ $books->currentPage() > 1 ? $books->currentPage() : '' }}">
+    <input type="hidden" id="copiesPageInput" name="{{ \App\Queries\AdminBookFilters::COPIES_PAGE }}" value="{{ $copiesBooks->currentPage() > 1 ? $copiesBooks->currentPage() : '' }}">
+
     {{-- ── TAB 1: ALL BOOKS CATALOG ─────────────────────── --}}
-    <div id="tab-catalog-view">
-        {{-- Filter Bar --}}
-        <div class="filter-sort-bar">
+    <div id="tab-catalog-view" @if($activeTab !== 'catalog') style="display:none;" @endif>
+        {{-- Filter Bar: filtered on the server; HTMX swaps only the results below --}}
+        <form id="catalogFilterForm" class="filter-sort-bar" role="search" aria-label="Filter books"
+              action="{{ route('admin.books') }}" method="GET"
+              hx-get="{{ route('admin.books') }}" hx-target="#catalogResults" hx-select="#catalogResults"
+              hx-swap="outerHTML show:none" hx-push-url="true" hx-sync="this:replace"
+              hx-trigger="submit, change from:.catalog-filter, input changed delay:300ms from:#bookSearch"
+              hx-include="#copiesFilterForm, #booksTabInput, #copiesPageInput" hx-indicator="#htmxProgressBar">
             <div class="filter-group" style="flex:2 1 220px;">
-                <span class="filter-label">Search</span>
-                <input type="text" id="bookSearch" class="filter-input" placeholder="Title, author, ISBN, Accession No, call no…">
+                <label class="filter-label" for="bookSearch">Search</label>
+                <input type="search" id="bookSearch" name="search" class="filter-input" value="{{ $catalogFilters['search'] }}" autocomplete="off" placeholder="Title, author, ISBN, Accession No, call no…">
             </div>
             <div class="filter-group">
-                <span class="filter-label">Collection</span>
-                <select id="collectionFilter" class="filter-select">
+                <label class="filter-label" for="collectionFilter">Collection</label>
+                <select id="collectionFilter" name="collection" class="filter-select catalog-filter">
                     <option value="">All Collections</option>
                     @foreach($collectionTypes ?? [] as $ct)
-                        <option value="{{ strtolower($ct->name) }}">{{ $ct->name }}</option>
+                        <option value="{{ $ct->name }}" @selected($catalogFilters['collection'] === $ct->name)>{{ $ct->name }}</option>
                     @endforeach
                 </select>
             </div>
             <div class="filter-group">
-                <span class="filter-label">Status</span>
-                <select id="statusFilter" class="filter-select">
+                <label class="filter-label" for="statusFilter">Status</label>
+                <select id="statusFilter" name="status" class="filter-select catalog-filter">
                     <option value="">All Statuses</option>
-                    <option value="available">Available</option>
-                    <option value="borrowed">Borrowed</option>
-                    <option value="archived">Archived</option>
-                    <option value="condemned">Condemned</option>
+                    @foreach(['available' => 'Available', 'borrowed' => 'Borrowed', 'archived' => 'Archived', 'condemned' => 'Condemned'] as $value => $label)
+                        <option value="{{ $value }}" @selected($catalogFilters['status'] === $value)>{{ $label }}</option>
+                    @endforeach
                 </select>
             </div>
             <div class="filter-group">
-                <span class="filter-label">Research Type</span>
-                <select id="researchTypeFilter" class="filter-select">
+                <label class="filter-label" for="researchTypeFilter">Research Type</label>
+                <select id="researchTypeFilter" name="research_type" class="filter-select catalog-filter">
                     <option value="">All</option>
-                    <option value="capstone">Capstone</option>
-                    <option value="thesis">Thesis</option>
+                    <option value="capstone" @selected($catalogFilters['research_type'] === 'capstone')>Capstone</option>
+                    <option value="thesis" @selected($catalogFilters['research_type'] === 'thesis')>Thesis</option>
                 </select>
             </div>
             <div class="filter-group">
-                <span class="filter-label">Program / Course</span>
-                <select id="programFilter" class="filter-select">
+                <label class="filter-label" for="programFilter">Program / Course</label>
+                <select id="programFilter" name="course_id" class="filter-select catalog-filter">
                     <option value="">All Programs</option>
                     @foreach($courses ?? [] as $course)
-                        <option value="{{ strtolower($course->name) }}">{{ $course->name }}</option>
+                        <option value="{{ $course->id }}" @selected($catalogFilters['course_id'] === (string) $course->id)>{{ $course->name }}</option>
                     @endforeach
                 </select>
             </div>
             <div class="filter-group">
-                <span class="filter-label">Sort By</span>
-                <select id="sortSelect" class="filter-select">
-                    <option value="title">Title A–Z</option>
-                    <option value="author">Author A–Z</option>
-                    <option value="year-desc">Newest First</option>
-                    <option value="year-asc">Oldest First</option>
+                <label class="filter-label" for="sortSelect">Sort By</label>
+                <select id="sortSelect" name="sort" class="filter-select catalog-filter">
+                    @foreach(['title' => 'Title A–Z', 'author' => 'Author A–Z', 'year-desc' => 'Newest First', 'year-asc' => 'Oldest First'] as $value => $label)
+                        <option value="{{ $value }}" @selected($catalogFilters['sort'] === $value)>{{ $label }}</option>
+                    @endforeach
                 </select>
             </div>
-            <button class="btn-reset" onclick="resetBookFilters()">Reset</button>
-        </div>
+            <button type="button" class="btn-reset" onclick="resetBookFilters()">Reset</button>
+        </form>
 
         {{-- Table Card --}}
         <div class="card">
@@ -664,202 +675,55 @@
                         Print Selected QR Codes (<span id="selectedBooksCount">0</span>)
                     </button>
                 </div>
-                <span class="card-badge" id="visibleCount">{{ $booksArr->count() }} books</span>
+                <span class="card-badge" id="visibleCount">{{ $books->total() }} {{ Str::plural('book', $books->total()) }}</span>
             </div>
-            @if($booksArr->isEmpty())
-                <div class="empty-state">
-                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-                    <p>No books in catalog yet. <a href="{{ route('admin.books.create') }}" style="color:var(--pup-maroon); font-weight:600;">Add your first book</a></p>
-                </div>
-            @else
-                <div class="table-responsive">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th style="width:38px; text-align:center;">
-                                    <input type="checkbox" id="selectAllBooks" onchange="toggleSelectAllBooks(this)" title="Select all visible books" style="cursor:pointer; width:16px; height:16px; accent-color:#FFC72C;">
-                                </th>
-                                <th style="width:64px;">Cover</th>
-                                <th>Title</th>
-                                <th style="white-space:nowrap;">Call No.</th>
-                                <th>Author</th>
-                                <th>Collection</th>
-                                <th>Status</th>
-                                <th style="text-align:center;">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody id="booksTableBody">
-                        @foreach($books as $book)
-                        @php
-                            $bookStatus = $book->is_condemned ? 'condemned' : ($book->status ?? 'available');
-                            $isCondemned = $book->is_condemned || $book->status === 'condemned';
-                        @endphp
-                        <tr data-id="{{ $book->id }}"
-                            data-title="{{ strtolower($book->title) }}"
-                            data-author="{{ strtolower($book->author ?? '') }}"
-                            data-isbn="{{ strtolower($book->isbn ?? '') }}"
-                            data-accession="{{ strtolower($book->accession_number ?? '') }}"
-                            data-callno="{{ strtolower($book->loc_number ?? '') }}"
-                            data-collection="{{ strtolower($book->collection ?? '') }}"
-                            data-status="{{ $bookStatus }}"
-                            data-year="{{ $book->publication_year ?? 0 }}"
-                            data-research-type="{{ strtolower($book->research_type ?? '') }}"
-                            data-course="{{ strtolower($book->course->name ?? '') }}"
-                            @if($isCondemned) style="background:rgba(239,68,68,0.04); border-left:3px solid #EF4444; opacity:0.65;" class="row-condemned" @endif>
-                            <td style="text-align:center; vertical-align:middle;">
-                                <input type="checkbox" class="book-select-chk" value="{{ $book->id }}"
-                                    data-id="{{ $book->id }}"
-                                    data-title="{{ addslashes($book->title) }}"
-                                    data-author="{{ addslashes($book->author ?? '') }}"
-                                    data-accession="{{ addslashes($book->accession_number ?? '') }}"
-                                    data-isbn="{{ addslashes($book->isbn ?? '') }}"
-                                    data-callno="{{ addslashes($book->loc_number ?? '') }}"
-                                    onchange="updateSelectedBooksCount()"
-                                    @if($isCondemned) disabled title="Condemned books cannot be selected or printed" style="cursor:not-allowed; width:16px; height:16px; opacity:0.35;" @else style="cursor:pointer; width:16px; height:16px; accent-color:#800000;" @endif>
-                            </td>
-                            <td>
-                                <div class="cover-thumb">
-                                    {{-- Placeholder book icon; the cover photo (if any) covers it. --}}
-                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-                                    @if($book->title_cover_image_path)
-                                        <img src="{{ asset('storage/' . $book->title_cover_image_path) }}" alt="Cover of {{ $book->title }}" loading="lazy" onerror="this.remove()">
-                                    @endif
-                                </div>
-                            </td>
-                            <td>
-                                <span style="font-weight:600; color:var(--pup-maroon);">{{ $book->title }}</span>
-                                @if($book->isbn)
-                                    <small style="display:block; color:var(--text-muted); font-size:0.72rem; margin-top:2px;">ISBN: {{ $book->isbn }}</small>
-                                @endif
-                            </td>
-                            <td>
-                                @if($book->loc_number)
-                                    <span class="call-no">{{ $book->loc_number }}</span>
-                                @else
-                                    <span class="call-no is-empty">—</span>
-                                @endif
-                            </td>
-                            <td>{{ $book->author ?? '—' }}</td>
-                            <td>{{ $book->collection ?? '—' }}</td>
-                            <td>
-                                @if($book->is_condemned || $book->status === 'condemned')
-                                    <span class="badge-condemned">Condemned</span>
-                                @elseif($book->status === 'archived')
-                                    <span class="badge-archived">Archived</span>
-                                @elseif(($book->pending_reservations_count ?? 0) > 0)
-                                    <span class="badge-reserved">Reserved</span>
-                                @elseif($book->status === 'active' || $book->status === 'available')
-                                    <span class="badge-available">Available</span>
-                                @else
-                                    <span class="badge-borrowed">{{ ucfirst($book->status ?? 'Unknown') }}</span>
-                                @endif
-                            </td>
-                            <td style="text-align:center; vertical-align:middle;">
-                                <div class="actions-cell" style="justify-content:center;">
-                                    {{-- Edit --}}
-                                    <a href="{{ route('admin.books.edit', $book->id) }}" class="action-btn btn-edit">
-                                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                                        Edit
-                                    </a>
-
-                                    @if($book->is_condemned || $book->status === 'condemned')
-                                        {{-- Uncondemn --}}
-                                        <form method="POST" action="{{ route('admin.books.uncondemn', $book) }}" style="display:inline;" onsubmit="return confirm('Remove condemnation from this book?');">
-                                            @csrf
-                                            <button type="submit" class="action-btn btn-uncondemn">
-                                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                                                Uncondemn
-                                            </button>
-                                        </form>
-                                    @elseif($book->status === 'archived')
-                                        {{-- Unarchive --}}
-                                        <form method="POST" action="{{ route('admin.books.unarchive', $book) }}" style="display:inline;" onsubmit="return confirm('Unarchive this book?');">
-                                            @csrf
-                                            <button type="submit" class="action-btn btn-unarchive">
-                                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                                                Unarchive
-                                            </button>
-                                        </form>
-                                    @else
-                                        {{-- Archive --}}
-                                        <form method="POST" action="{{ route('admin.books.archive', $book) }}" style="display:inline;" onsubmit="return confirm('Archive this book? It will be removed from active circulation.');">
-                                            @csrf
-                                            <button type="submit" class="action-btn btn-archive">
-                                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
-                                                Archive
-                                            </button>
-                                        </form>
-                                        {{-- Condemn --}}
-                                        <button type="button" class="action-btn btn-condemn" onclick="openCondemnModal({{ $book->id }}, {{ json_encode($book->title) }}, '{{ route('admin.books.condemn', $book) }}')">
-                                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
-                                            Condemn
-                                        </button>
-                                    @endif
-
-                                    @if(!$book->is_condemned && $book->status !== 'condemned' && $book->status !== 'archived')
-                                        {{-- Print QR Code --}}
-                                        <button type="button" class="action-btn btn-print" onclick="printSingleBookQr({{ $book->id }}, '{{ addslashes($book->title) }}', '{{ addslashes($book->author ?? '') }}', '{{ addslashes($book->accession_number ?? '') }}', '{{ addslashes($book->loc_number ?? '') }}')" title="Print QR Code Label">
-                                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-                                            Print QR
-                                        </button>
-                                    @endif
-                                </div>
-                            </td>
-                        </tr>
-                        @endforeach
-                        </tbody>
-                    </table>
-                </div>
-                {{-- Pagination links (Catalog tab) --}}
-                @if(method_exists($books, 'links'))
-                    <div style="padding: 16px 20px; border-top: 1px solid #f1f5f9;">
-                        {{ $books->links() }}
-                    </div>
-                @endif
-            @endif
+            {{-- Shown once every book on the page is ticked (see updateSelectionUi) --}}
+            <div id="selectionBanner" class="selection-banner" role="status" aria-live="polite" hidden></div>
+            @include('books._catalog-results')
         </div>
     </div>
 
     {{-- ── TAB 2: COPIES INVENTORY ──────────────────────── --}}
-    <div id="tab-copies-view" style="display:none;">
-        {{-- Copies Filter Bar --}}
-        <div class="filter-sort-bar">
+    <div id="tab-copies-view" @if($activeTab !== 'copies') style="display:none;" @endif>
+        {{-- Copies Filter Bar: filtered on the server like the catalog --}}
+        <form id="copiesFilterForm" class="filter-sort-bar" role="search" aria-label="Filter copies"
+              action="{{ route('admin.books') }}" method="GET"
+              hx-get="{{ route('admin.books') }}" hx-target="#copiesResults" hx-select="#copiesResults"
+              hx-swap="outerHTML show:none" hx-push-url="true" hx-sync="this:replace"
+              hx-trigger="submit, change from:.copies-filter, input changed delay:300ms from:#copiesSearch"
+              hx-include="#catalogFilterForm, #booksTabInput, #catalogPageInput" hx-indicator="#htmxProgressBar">
             <div class="filter-group" style="flex:2 1 220px;">
-                <span class="filter-label">Search Copies</span>
-                <input type="text" id="copiesSearch" class="filter-input" placeholder="Title, author, ISBN, Accession No…">
+                <label class="filter-label" for="copiesSearch">Search Copies</label>
+                <input type="search" id="copiesSearch" name="copies_search" class="filter-input" value="{{ $copiesFilters['copies_search'] }}" autocomplete="off" placeholder="Title, author, ISBN, Accession No…">
             </div>
             <div class="filter-group">
-                <span class="filter-label">Sort by Copies</span>
-                <select id="copiesSortSelect" class="filter-select">
-                    <option value="most-copies">Most Copies First</option>
-                    <option value="least-copies">Least Copies First</option>
-                    <option value="most-borrowed">Most Borrowed Copies</option>
-                    <option value="title">Title A–Z</option>
-                    <option value="author">Author A–Z</option>
-                </select>
-            </div>
-            <div class="filter-group">
-                <span class="filter-label">Copy Availability</span>
-                <select id="copiesAvailabilityFilter" class="filter-select">
-                    <option value="">All Copy Levels</option>
-                    <option value="available">Available (> 0 copies)</option>
-                    <option value="low-stock">Low Stock (≤ 1 copy)</option>
-                    <option value="out-of-stock">Out of Stock (0 available)</option>
-                    <option value="multiple">Multiple Copies (> 1)</option>
-                    <option value="single">Single Copy (1 copy)</option>
-                </select>
-            </div>
-            <div class="filter-group">
-                <span class="filter-label">Collection</span>
-                <select id="copiesCollectionFilter" class="filter-select">
-                    <option value="">All Collections</option>
-                    @foreach($collectionTypes ?? [] as $ct)
-                        <option value="{{ strtolower($ct->name) }}">{{ $ct->name }}</option>
+                <label class="filter-label" for="copiesSortSelect">Sort by Copies</label>
+                <select id="copiesSortSelect" name="copies_sort" class="filter-select copies-filter">
+                    @foreach(['most-copies' => 'Most Copies First', 'least-copies' => 'Least Copies First', 'most-borrowed' => 'Most Borrowed Copies', 'title' => 'Title A–Z', 'author' => 'Author A–Z'] as $value => $label)
+                        <option value="{{ $value }}" @selected($copiesFilters['copies_sort'] === $value)>{{ $label }}</option>
                     @endforeach
                 </select>
             </div>
-            <button class="btn-reset" onclick="resetCopiesFilters()">Reset</button>
-        </div>
+            <div class="filter-group">
+                <label class="filter-label" for="copiesAvailabilityFilter">Copy Availability</label>
+                <select id="copiesAvailabilityFilter" name="availability" class="filter-select copies-filter">
+                    <option value="">All Copy Levels</option>
+                    @foreach(['available' => 'Available (> 0 copies)', 'low-stock' => 'Low Stock (≤ 1 copy)', 'out-of-stock' => 'Out of Stock (0 available)', 'multiple' => 'Multiple Copies (> 1)', 'single' => 'Single Copy (1 copy)'] as $value => $label)
+                        <option value="{{ $value }}" @selected($copiesFilters['availability'] === $value)>{{ $label }}</option>
+                    @endforeach
+                </select>
+            </div>
+            <div class="filter-group">
+                <label class="filter-label" for="copiesCollectionFilter">Collection</label>
+                <select id="copiesCollectionFilter" name="copies_collection" class="filter-select copies-filter">
+                    <option value="">All Collections</option>
+                    @foreach($collectionTypes ?? [] as $ct)
+                        <option value="{{ $ct->name }}" @selected($copiesFilters['copies_collection'] === $ct->name)>{{ $ct->name }}</option>
+                    @endforeach
+                </select>
+            </div>
+            <button type="button" class="btn-reset" onclick="resetCopiesFilters()">Reset</button>
+        </form>
 
         {{-- Copies Table Card --}}
         <div class="card">
@@ -870,110 +734,9 @@
                         {{ $totalCopies }} Total Copies across {{ $totalBooks }} Titles
                     </span>
                 </div>
-                <span class="card-badge" id="copiesVisibleCount">{{ $booksArr->count() }} items shown</span>
+                <span class="card-badge" id="copiesVisibleCount">{{ $copiesBooks->total() }} {{ Str::plural('title', $copiesBooks->total()) }}</span>
             </div>
-            @if($booksArr->isEmpty())
-                <div class="empty-state">
-                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
-                    <p>No book inventory found.</p>
-                </div>
-            @else
-                <div class="table-responsive">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th style="white-space:nowrap;">Accession No.</th>
-                                <th>Book Title</th>
-                                <th>Author</th>
-                                <th>Collection</th>
-                                <th style="text-align:center;">Total Copies</th>
-                                <th style="text-align:center;">Available</th>
-                                <th style="text-align:center;">In-Use / Borrowed</th>
-                                <th>Status</th>
-                                <th style="text-align:center;">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody id="copiesTableBody">
-                        @foreach($books as $book)
-                        @php
-                            $totalCopyNum = (int)($book->copies ?? 1);
-                            $borrowedCopyNum = (int)($activeBorrowCounts[$book->id] ?? 0);
-                            $availableCopyNum = max(0, $totalCopyNum - $borrowedCopyNum);
-                            $bookStatus = $book->is_condemned ? 'condemned' : ($book->status ?? 'available');
-                        @endphp
-                        <tr data-title="{{ strtolower($book->title) }}"
-                            data-author="{{ strtolower($book->author ?? '') }}"
-                            data-isbn="{{ strtolower($book->isbn ?? '') }}"
-                            data-accession="{{ strtolower($book->accession_number ?? '') }}"
-                            data-collection="{{ strtolower($book->collection ?? '') }}"
-                            data-total-copies="{{ $totalCopyNum }}"
-                            data-available-copies="{{ $availableCopyNum }}"
-                            data-borrowed-copies="{{ $borrowedCopyNum }}"
-                            data-status="{{ $bookStatus }}">
-                            <td style="white-space:nowrap; vertical-align:middle;">
-                                <span class="badge" style="background:rgba(128,0,0,0.08); color:var(--pup-maroon); padding:4px 8px; border-radius:6px; font-family:monospace; font-weight:700; font-size:0.8rem; border:1px solid rgba(128,0,0,0.18);">
-                                    {{ $book->accession_number ?? '—' }}
-                                </span>
-                            </td>
-                            <td>
-                                <div style="font-weight:600; color:var(--pup-maroon);">{{ $book->title }}</div>
-                                @if($book->isbn)
-                                    <small style="color:var(--text-muted); font-size:0.72rem;">ISBN: {{ $book->isbn }}</small>
-                                @endif
-                                @if($book->loc_number)
-                                    <small style="color:var(--text-muted); font-size:0.72rem; margin-left:8px;">Call No: {{ $book->loc_number }}</small>
-                                @endif
-                            </td>
-                            <td>{{ $book->author ?? '—' }}</td>
-                            <td>{{ $book->collection ?? '—' }}</td>
-                            <td style="text-align:center;">
-                                <span class="copy-pill total">{{ $totalCopyNum }} {{ Str::plural('copy', $totalCopyNum) }}</span>
-                            </td>
-                            <td style="text-align:center;">
-                                @if($availableCopyNum > 0)
-                                    <span class="copy-pill available">{{ $availableCopyNum }} Available</span>
-                                @else
-                                    <span class="copy-pill empty">0 Available</span>
-                                @endif
-                            </td>
-                            <td style="text-align:center;">
-                                @if($borrowedCopyNum > 0)
-                                    <span class="copy-pill borrowed">{{ $borrowedCopyNum }} In Use</span>
-                                @else
-                                    <span style="color:var(--text-muted); font-size:0.8rem;">0</span>
-                                @endif
-                            </td>
-                            <td>
-                                @if($book->is_condemned || $book->status === 'condemned')
-                                    <span class="badge-condemned">Condemned</span>
-                                @elseif($book->status === 'archived')
-                                    <span class="badge-archived">Archived</span>
-                                @elseif($availableCopyNum > 0)
-                                    <span class="badge-available">In Circulation</span>
-                                @else
-                                    <span class="badge-borrowed">All Checked Out</span>
-                                @endif
-                            </td>
-                            <td style="text-align:center;">
-                                <div class="actions-cell" style="justify-content:center;">
-                                    <a href="{{ route('admin.books.edit', $book->id) }}" class="action-btn btn-edit">
-                                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                                        Edit Copies
-                                    </a>
-                                </div>
-                            </td>
-                        </tr>
-                        @endforeach
-                        </tbody>
-                    </table>
-                </div>
-                {{-- Pagination links (Catalog tab) --}}
-                @if(method_exists($books, 'links'))
-                    <div style="padding: 16px 20px; border-top: 1px solid #f1f5f9;">
-                        {{ $books->links() }}
-                    </div>
-                @endif
-            @endif
+            @include('books._copies-results')
         </div>
     </div>
 
@@ -981,76 +744,169 @@
 
 <script>
 // ── Tab Switcher ───────────────────────────────────────
+// The open tab is kept in the URL (?tab=copies) so refresh, bookmarks and Back return to it.
 function switchBookTab(tab) {
-    const catalogView = document.getElementById('tab-catalog-view');
-    const copiesView  = document.getElementById('tab-copies-view');
-    const catalogBtn  = document.getElementById('tabCatalogBtn');
-    const copiesBtn   = document.getElementById('tabCopiesBtn');
+    var isCopies    = tab === 'copies';
+    var catalogView = document.getElementById('tab-catalog-view');
+    var copiesView  = document.getElementById('tab-copies-view');
+    var catalogBtn  = document.getElementById('tabCatalogBtn');
+    var copiesBtn   = document.getElementById('tabCopiesBtn');
+    var tabInput    = document.getElementById('booksTabInput');
 
-    if (tab === 'copies') {
-        if (catalogView) catalogView.style.display = 'none';
-        if (copiesView)  copiesView.style.display  = 'block';
-        if (catalogBtn)  catalogBtn.classList.remove('active');
-        if (copiesBtn)   copiesBtn.classList.add('active');
-        if (typeof window.initCopiesPage === 'function') {
-            window.initCopiesPage();
-        }
-    } else {
-        if (catalogView) catalogView.style.display = 'block';
-        if (copiesView)  copiesView.style.display  = 'none';
-        if (catalogBtn)  catalogBtn.classList.add('active');
-        if (copiesBtn)   copiesBtn.classList.remove('active');
-        if (typeof window.initBooksPage === 'function') {
-            window.initBooksPage();
-        }
-    }
+    if (catalogView) catalogView.style.display = isCopies ? 'none' : 'block';
+    if (copiesView)  copiesView.style.display  = isCopies ? 'block' : 'none';
+    if (catalogBtn)  catalogBtn.classList.toggle('active', !isCopies);
+    if (copiesBtn)   copiesBtn.classList.toggle('active', isCopies);
+    if (tabInput)    tabInput.value = isCopies ? 'copies' : 'catalog';
+
+    try {
+        var url = new URL(window.location.href);
+        if (isCopies) url.searchParams.set('tab', 'copies'); else url.searchParams.delete('tab');
+        history.replaceState(history.state, '', url.toString());
+    } catch (e) {}
 }
 
 // ── Batch Selection & QR Code Printing ──────────────────────────
-function toggleSelectAllBooks(master) {
-    const isChecked = master.checked;
-    const visibleRows = Array.from(document.querySelectorAll('#booksTableBody tr')).filter(r => r.style.display !== 'none');
-    visibleRows.forEach(row => {
-        const chk = row.querySelector('.book-select-chk:not(:disabled)');
-        if (chk) chk.checked = isChecked;
-    });
-    updateSelectedBooksCount();
+// Ticked books are remembered by id while paging (id -> QR label fields), so a
+// selection can span pages. Changing a filter clears it (see the htmx listeners).
+var MATCHING_IDS_URL = @json(route('admin.books.matching-ids'));
+var bookSelection = new Map();
+var bookSelectionAllMatching = false;
+var bookSelectionVersion = 0; // bumped on every filter change; stale "select all" replies are ignored
+
+function selectableBookCheckboxes() {
+    return Array.from(document.querySelectorAll('#booksTableBody .book-select-chk:not(:disabled)'));
 }
 
-function updateSelectedBooksCount() {
-    const chks = Array.from(document.querySelectorAll('#booksTableBody .book-select-chk:not(:disabled):checked'));
-    const count = chks.length;
-    const countEl = document.getElementById('selectedBooksCount');
-    const btn = document.getElementById('btnPrintSelectedQr');
-    if (countEl) countEl.textContent = count;
-    if (btn) btn.style.display = count > 0 ? 'inline-flex' : 'none';
-
-    const selectableChks = Array.from(document.querySelectorAll('#booksTableBody .book-select-chk:not(:disabled)'));
-    const master = document.getElementById('selectAllBooks');
-    if (master && selectableChks.length > 0) {
-        master.checked = (count === selectableChks.length && count > 0);
-        master.indeterminate = (count > 0 && count < selectableChks.length);
-    } else if (master) {
-        master.checked = false;
-        master.indeterminate = false;
-    }
-}
-
-function printSelectedBookQrs() {
-    const checked = Array.from(document.querySelectorAll('#booksTableBody .book-select-chk:not(:disabled):checked'));
-    if (checked.length === 0) {
-        alert('Please select at least one available book to print QR codes (condemned books cannot be selected).');
-        return;
-    }
-    const items = checked.map(chk => ({
+function bookLabelFromCheckbox(chk) {
+    return {
         id: chk.dataset.id || chk.value,
         title: chk.dataset.title || 'Untitled',
         author: chk.dataset.author || '',
         accession: chk.dataset.accession || '',
         isbn: chk.dataset.isbn || '',
         callno: chk.dataset.callno || ''
+    };
+}
+
+function onBookCheckboxChange(chk) {
+    if (chk.checked) {
+        bookSelection.set(String(chk.value), bookLabelFromCheckbox(chk));
+    } else {
+        bookSelection.delete(String(chk.value));
+        bookSelectionAllMatching = false;
+    }
+    updateSelectionUi();
+}
+
+// Master checkbox: ticks every selectable book on this page, or clears them if all are ticked.
+function toggleSelectAllBooks(master) {
+    var chks = selectableBookCheckboxes();
+    var allTicked = chks.length > 0 && chks.every(function (c) { return bookSelection.has(String(c.value)); });
+    chks.forEach(function (c) {
+        if (allTicked) bookSelection.delete(String(c.value));
+        else bookSelection.set(String(c.value), bookLabelFromCheckbox(c));
+    });
+    if (allTicked) bookSelectionAllMatching = false;
+    updateSelectionUi();
+}
+
+function selectAllMatchingBooks(btn) {
+    var form = document.getElementById('catalogFilterForm');
+    if (!form) return;
+    var params = new URLSearchParams(new FormData(form));
+    var version = bookSelectionVersion;
+    if (btn) { btn.disabled = true; btn.textContent = 'Selecting…'; }
+
+    fetch(MATCHING_IDS_URL + '?' + params.toString(), {
+        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin'
+    })
+    .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+    })
+    .then(function (data) {
+        if (version !== bookSelectionVersion) return; // filters changed meanwhile
+        bookSelection = new Map();
+        (data.books || []).forEach(function (b) { bookSelection.set(String(b.id), b); });
+        bookSelectionAllMatching = true;
+        updateSelectionUi();
+    })
+    .catch(function (err) {
+        console.warn('Select all matching books failed:', err);
+        if (typeof showToast === 'function') showToast('Could not select all matching books. Please try again.', 'error');
+        updateSelectionUi();
+    });
+}
+
+function clearBookSelection() {
+    bookSelection = new Map();
+    bookSelectionAllMatching = false;
+    updateSelectionUi();
+}
+
+// Syncs checkboxes, the master checkbox, the print button and the banner with
+// bookSelection. Runs after every table swap, so ticks survive paging.
+function updateSelectionUi() {
+    var chks = selectableBookCheckboxes();
+    var onPage = 0;
+    chks.forEach(function (c) {
+        c.checked = bookSelection.has(String(c.value));
+        if (c.checked) onPage++;
+    });
+
+    var master = document.getElementById('selectAllBooks');
+    if (master) {
+        master.disabled      = chks.length === 0;
+        master.checked       = chks.length > 0 && onPage === chks.length;
+        master.indeterminate = onPage > 0 && onPage < chks.length;
+    }
+
+    var total   = bookSelection.size;
+    var countEl = document.getElementById('selectedBooksCount');
+    var btn     = document.getElementById('btnPrintSelectedQr');
+    if (countEl) countEl.textContent = total;
+    if (btn) btn.style.display = total > 0 ? 'inline-flex' : 'none';
+
+    var banner  = document.getElementById('selectionBanner');
+    var results = document.getElementById('catalogResults');
+    if (!banner || !results) return;
+    var selectableTotal = parseInt(results.dataset.selectableTotal || '0', 10);
+    var noun = results.dataset.filtered === '1' ? 'matching books' : 'books in the catalog';
+
+    if (bookSelectionAllMatching && total > 0) {
+        banner.innerHTML = 'All <strong>' + total + '</strong> ' + noun + ' are selected. '
+            + '<button type="button" class="link-btn" onclick="clearBookSelection()">Clear selection</button>';
+        banner.hidden = false;
+    } else if (chks.length > 0 && onPage === chks.length && selectableTotal > total) {
+        banner.innerHTML = 'All <strong>' + onPage + '</strong> books on this page are selected'
+            + (total > onPage ? ' (' + total + ' in total)' : '') + '. '
+            + '<button type="button" class="link-btn" onclick="selectAllMatchingBooks(this)">Select all ' + selectableTotal + ' ' + noun + '</button>';
+        banner.hidden = false;
+    } else {
+        banner.hidden = true;
+        banner.innerHTML = '';
+    }
+}
+
+function printSelectedBookQrs() {
+    var items = Array.from(bookSelection.values());
+    if (items.length === 0) {
+        alert('Please select at least one available book to print QR codes (condemned books cannot be selected).');
+        return;
+    }
+    if (items.length > 100 && !confirm('Print ' + items.length + ' QR code labels?')) return;
+    openQrPrintWindow(items.map(function (b) {
+        return {
+            id: b.id,
+            title: b.title || 'Untitled',
+            author: b.author || '',
+            accession: b.accession || '',
+            isbn: b.isbn || '',
+            callno: b.callno || ''
+        };
     }));
-    openQrPrintWindow(items);
 }
 
 function printSingleBookQr(id, title, author, accession, callno) {
@@ -1218,181 +1074,79 @@ function escapeHtml(str) {
     return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// ── Catalog: filter + sort ─────────────────────────────
-window.initBooksPage = function() {
-    var searchInput   = document.getElementById('bookSearch');
-    var collFilter    = document.getElementById('collectionFilter');
-    var statusFilter  = document.getElementById('statusFilter');
-    var sortSelect    = document.getElementById('sortSelect');
-    var tbody         = document.getElementById('booksTableBody');
-    var countBadge    = document.getElementById('visibleCount');
-    if (!tbody) return;
+// ── Server-side filters (HTMX) ─────────────────────────
+// Each filter form swaps only its results card (#catalogResults / #copiesResults)
+// and pushes the filters into the URL. See App\Queries\AdminBookFilters.
 
-    var researchFilter = document.getElementById('researchTypeFilter');
-    var programFilter  = document.getElementById('programFilter');
+// Brings the top of a results card into view after a page change, instantly and
+// only when it has scrolled above the window (sort and filter changes never scroll).
+function bringResultsIntoView(results) {
+    var card = results && results.closest('.card');
+    if (!card) return;
+    var top = card.getBoundingClientRect().top;
+    if (top < 0) window.scrollTo({ top: window.scrollY + top - 80, behavior: 'instant' });
+}
 
-    function applyFilters() {
-        var q    = (searchInput ? searchInput.value : '').toLowerCase().trim();
-        var coll = (collFilter ? collFilter.value : '').toLowerCase();
-        var stat = (statusFilter ? statusFilter.value : '').toLowerCase();
-        var rt   = (researchFilter ? researchFilter.value : '').toLowerCase();
-        var prog = (programFilter ? programFilter.value : '').toLowerCase();
-        var rows = Array.from(tbody.querySelectorAll('tr'));
-        var visible = 0;
-        rows.forEach(function(row) {
-            var match = (!q || (row.dataset.title && row.dataset.title.includes(q))
-                              || (row.dataset.author && row.dataset.author.includes(q))
-                              || (row.dataset.isbn && row.dataset.isbn.includes(q))
-                              || (row.dataset.accession && row.dataset.accession.includes(q))
-                              || (row.dataset.callno && row.dataset.callno.includes(q)))
-                       && (!coll || (row.dataset.collection && row.dataset.collection.includes(coll)))
-                       && (!stat || row.dataset.status === stat)
-                       && (!rt   || row.dataset.researchType === rt)
-                       && (!prog || row.dataset.course === prog);
-            row.style.display = match ? '' : 'none';
-            if (match) visible++;
-        });
-        if (countBadge) countBadge.textContent = visible + ' books';
-        var sort = (sortSelect ? sortSelect.value : 'title') || 'title';
-        var visibleRows = rows.filter(function(r) { return r.style.display !== 'none'; });
-        visibleRows.sort(function(a, b) {
-            if (sort === 'title')     return (a.dataset.title||'').localeCompare(b.dataset.title||'');
-            if (sort === 'author')    return (a.dataset.author||'').localeCompare(b.dataset.author||'');
-            if (sort === 'year-desc') return parseInt(b.dataset.year||0) - parseInt(a.dataset.year||0);
-            if (sort === 'year-asc')  return parseInt(a.dataset.year||0) - parseInt(b.dataset.year||0);
-            return 0;
-        });
-        visibleRows.forEach(function(r) { tbody.appendChild(r); });
-        updateSelectedBooksCount();
+function syncResultsChrome(results) {
+    if (!results) return;
+    var total = parseInt(results.dataset.total || '0', 10);
+    var page  = parseInt(results.dataset.page || '1', 10);
+    if (results.id === 'catalogResults') {
+        var badge = document.getElementById('visibleCount');
+        if (badge) badge.textContent = total + (total === 1 ? ' book' : ' books');
+        var pageInput = document.getElementById('catalogPageInput');
+        if (pageInput) pageInput.value = page > 1 ? page : '';
+        updateSelectionUi();
+    } else if (results.id === 'copiesResults') {
+        var cbadge = document.getElementById('copiesVisibleCount');
+        if (cbadge) cbadge.textContent = total + (total === 1 ? ' title' : ' titles');
+        var cpageInput = document.getElementById('copiesPageInput');
+        if (cpageInput) cpageInput.value = page > 1 ? page : '';
     }
+}
 
-    let searchTimer = null;
-    if (searchInput) {
-        searchInput.oninput = function() {
-            clearTimeout(searchTimer);
-            searchTimer = setTimeout(applyFilters, 300);
-        };
-    }
-    if (collFilter)     collFilter.onchange = applyFilters;
-    if (statusFilter)   statusFilter.onchange = applyFilters;
-    if (sortSelect)     sortSelect.onchange = applyFilters;
-    if (researchFilter) researchFilter.onchange = applyFilters;
-    if (programFilter)  programFilter.onchange = applyFilters;
-};
+// The layout calls these after every HTMX swap; keep them cheap and safe on other pages.
+window.initBooksPage  = function () { updateSelectionUi(); };
+window.initCopiesPage = function () {};
 
-// ── Copies Inventory: filter + sort ────────────────────
-window.initCopiesPage = function() {
-    var searchInput = document.getElementById('copiesSearch');
-    var sortSelect  = document.getElementById('copiesSortSelect');
-    var availFilter = document.getElementById('copiesAvailabilityFilter');
-    var collFilter  = document.getElementById('copiesCollectionFilter');
-    var tbody       = document.getElementById('copiesTableBody');
-    var countBadge  = document.getElementById('copiesVisibleCount');
-    if (!tbody) return;
+if (!window.__booksPageHtmxListeners) {
+    window.__booksPageHtmxListeners = true;
 
-    function applyCopiesFilters() {
-        var q     = (searchInput ? searchInput.value : '').toLowerCase().trim();
-        var sort  = (sortSelect ? sortSelect.value : 'most-copies') || 'most-copies';
-        var avail = (availFilter ? availFilter.value : '').toLowerCase();
-        var coll  = (collFilter ? collFilter.value : '').toLowerCase();
-        var rows  = Array.from(tbody.querySelectorAll('tr'));
-        var visible = 0;
-
-        rows.forEach(function(row) {
-            var totalCopies     = parseInt(row.dataset.totalCopies || 0);
-            var availableCopies = parseInt(row.dataset.availableCopies || 0);
-            var borrowedCopies  = parseInt(row.dataset.borrowedCopies || 0);
-
-            var matchQ = (!q || (row.dataset.title && row.dataset.title.includes(q))
-                             || (row.dataset.author && row.dataset.author.includes(q))
-                             || (row.dataset.isbn && row.dataset.isbn.includes(q))
-                             || (row.dataset.accession && row.dataset.accession.includes(q)));
-            var matchColl = (!coll || (row.dataset.collection && row.dataset.collection.includes(coll)));
-
-            var matchAvail = true;
-            if (avail === 'available') {
-                matchAvail = availableCopies > 0;
-            } else if (avail === 'low-stock') {
-                matchAvail = availableCopies <= 1;
-            } else if (avail === 'out-of-stock') {
-                matchAvail = availableCopies === 0;
-            } else if (avail === 'multiple') {
-                matchAvail = totalCopies > 1;
-            } else if (avail === 'single') {
-                matchAvail = totalCopies === 1;
-            }
-
-            var match = matchQ && matchColl && matchAvail;
-            row.style.display = match ? '' : 'none';
-            if (match) visible++;
-        });
-
-        if (countBadge) countBadge.textContent = visible + ' items shown';
-
-        var visibleRows = rows.filter(function(r) { return r.style.display !== 'none'; });
-        visibleRows.sort(function(a, b) {
-            var aTot = parseInt(a.dataset.totalCopies || 0);
-            var bTot = parseInt(b.dataset.totalCopies || 0);
-            var aBor = parseInt(a.dataset.borrowedCopies || 0);
-            var bBor = parseInt(b.dataset.borrowedCopies || 0);
-
-            if (sort === 'most-copies')   return bTot - aTot;
-            if (sort === 'least-copies')  return aTot - bTot;
-            if (sort === 'most-borrowed') return bBor - aBor;
-            if (sort === 'title')         return (a.dataset.title||'').localeCompare(b.dataset.title||'');
-            if (sort === 'author')        return (a.dataset.author||'').localeCompare(b.dataset.author||'');
-            return 0;
-        });
-        visibleRows.forEach(function(r) { tbody.appendChild(r); });
-    }
-
-    let copiesSearchTimer = null;
-    if (searchInput) {
-        searchInput.oninput = function() {
-            clearTimeout(copiesSearchTimer);
-            copiesSearchTimer = setTimeout(applyCopiesFilters, 300);
-        };
-    }
-    if (sortSelect)  sortSelect.onchange = applyCopiesFilters;
-    if (availFilter) availFilter.onchange = applyCopiesFilters;
-    if (collFilter)  collFilter.onchange = applyCopiesFilters;
-    applyCopiesFilters();
-};
-
-function resetCopiesFilters() {
-    ['copiesSearch','copiesSortSelect','copiesAvailabilityFilter','copiesCollectionFilter'].forEach(function(id) {
-        var el = document.getElementById(id);
-        if (el) el.value = el.tagName === 'SELECT' ? (el.options[0]?.value || '') : '';
+    // A changed filter starts a new selection: the old one may include books no longer shown.
+    document.addEventListener('htmx:beforeRequest', function (evt) {
+        var elt = evt.detail && evt.detail.elt;
+        if (elt && elt.id === 'catalogFilterForm' && typeof clearBookSelection === 'function') {
+            bookSelectionVersion++;
+            clearBookSelection();
+        }
     });
-    if (typeof window.initCopiesPage === 'function') {
-        window.initCopiesPage();
-    }
+
+    document.addEventListener('htmx:afterSwap', function (evt) {
+        var target = evt.detail && evt.detail.target;
+        if (!target || (target.id !== 'catalogResults' && target.id !== 'copiesResults')) return;
+        var results = document.getElementById(target.id); // the freshly swapped-in card
+        syncResultsChrome(results);
+        var elt = evt.detail.elt;
+        if (elt && elt.closest && elt.closest('.results-pagination')) bringResultsIntoView(results);
+    });
 }
 
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function() {
-        window.initBooksPage();
-        window.initCopiesPage();
-    });
+    document.addEventListener('DOMContentLoaded', function () { updateSelectionUi(); });
 } else {
-    window.initBooksPage();
-    window.initCopiesPage();
+    updateSelectionUi();
 }
-document.addEventListener('htmx:afterSwap', function() {
-    if (typeof window.initBooksPage === 'function') window.initBooksPage();
-    if (typeof window.initCopiesPage === 'function') window.initCopiesPage();
-});
 
-function resetBookFilters() {
-    ['bookSearch','collectionFilter','statusFilter','sortSelect','researchTypeFilter','programFilter'].forEach(function(id) {
-        const el = document.getElementById(id);
-        if (el) el.value = el.tagName === 'SELECT' ? (el.options[0]?.value || '') : '';
-    });
-    document.querySelectorAll('#booksTableBody tr').forEach(r => r.style.display = '');
-    const cb = document.getElementById('visibleCount');
-    const rows = document.querySelectorAll('#booksTableBody tr');
-    if (cb) cb.textContent = rows.length + ' books';
+function resetFilterForm(formId) {
+    var form = document.getElementById(formId);
+    if (!form) return;
+    form.querySelectorAll('input[type="search"], input[type="text"]').forEach(function (i) { i.value = ''; });
+    form.querySelectorAll('select').forEach(function (s) { s.selectedIndex = 0; });
+    if (form.requestSubmit) form.requestSubmit(); else htmx.trigger(form, 'submit');
 }
+
+function resetBookFilters()   { resetFilterForm('catalogFilterForm'); }
+function resetCopiesFilters() { resetFilterForm('copiesFilterForm'); }
 
 function openCondemnModal(bookId, bookTitle, actionUrl) {
     document.getElementById('condemnForm').action = actionUrl;

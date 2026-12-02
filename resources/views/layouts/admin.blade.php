@@ -1531,6 +1531,11 @@ function updateActiveSidebar() {
 document.addEventListener('DOMContentLoaded', updateActiveSidebar);
 
 document.addEventListener('htmx:afterSwap', function(evt) {
+    // Only a sidebar page change (which swaps .main) is a new page. Partial swaps,
+    // such as filtering a table, keep the active link and the scroll position.
+    const target = evt.detail && evt.detail.target;
+    if (!target || !target.classList || !target.classList.contains('main')) return;
+
     updateActiveSidebar();
     // Scroll content window back to top on page swap
     window.scrollTo({ top: 0, behavior: 'instant' });

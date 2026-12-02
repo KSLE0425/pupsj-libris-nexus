@@ -3,6 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Models\Book;
+use App\Models\CollectionType;
+use App\Models\Course;
+use App\Queries\AdminBookFilters;
 use Illuminate\Support\Facades\Http;
 use App\Repositories\BookRepository;
 use Illuminate\Http\Request;
@@ -396,6 +399,87 @@ class BookController extends Controller
     {
         return response()->json([
             'barcode' => BarcodeGenerator::next($request->query('collection'), $request->query('loc_class') ?: null),
+        ]);
+    }
+
+    // ==============================
+    // ADMIN BOOKS PAGE (server-side filters)
+    // ==============================
+
+    /**
+     * Admin Books page. Both tabs (All Books, Copies & Inventory) are filtered,
+     * sorted and paginated on the server. When HTMX asks for one tab's results
+     * (HX-Target header) only that card is rendered, so filtering and paging
+     * swap the table without reloading the page.
+     */
+    public function adminIndex(Request $request)
+    {
+        $catalogFilters = AdminBookFilters::catalogValues($request);
+        $copiesFilters  = AdminBookFilters::copiesValues($request);
+        $target         = $request->header('HX-Target');
+        $isPartial      = $request->header('HX-Request') && !$request->header('HX-History-Restore-Request');
+
+        $data = compact('catalogFilters', 'copiesFilters');
+
+        if (!$isPartial || $target === 'catalogResults') {
+            $data['books'] = AdminBookFilters::catalog($request)
+                ->with('course')
+                ->withCount(['reservations as pending_reservations_count' => fn ($q) => $q->where('status', 'pending')])
+                ->paginate(25)->withQueryString();
+            $data['selectableTotal'] = AdminBookFilters::selectable($request)->count();
+            $data['catalogFiltered'] = AdminBookFilters::catalogIsFiltered($catalogFilters);
+        }
+        if (!$isPartial || $target === 'copiesResults') {
+            $data['copiesBooks'] = AdminBookFilters::copies($request)
+                ->paginate(25, ['*'], AdminBookFilters::COPIES_PAGE)->withQueryString();
+        }
+
+        // Library-wide totals (stat cards and the inventory header), never filtered.
+        $data['allBooksStats'] = Book::selectRaw('
+            COUNT(*) as total_books,
+            SUM(copies) as total_copies,
+            SUM(CASE WHEN is_condemned = 1 OR status = \'condemned\' THEN 1 ELSE 0 END) as condemned_count,
+            SUM(CASE WHEN status = \'archived\' THEN 1 ELSE 0 END) as archived_count,
+            SUM(CASE WHEN status = \'available\' OR status = \'active\' THEN 1 ELSE 0 END) as available_count,
+            SUM(CASE WHEN status = \'borrowed\' THEN 1 ELSE 0 END) as borrowed_count
+        ')->first();
+
+        if ($isPartial && $target === 'catalogResults') {
+            return view('books._catalog-results', $data);
+        }
+        if ($isPartial && $target === 'copiesResults') {
+            return view('books._copies-results', $data);
+        }
+
+        $data['collectionTypes'] = CollectionType::whereNull('archived_at')->orderBy('name')->get();
+        $data['courses']         = Course::orderBy('name')->get();
+        $data['activeTab']       = $request->query('tab') === 'copies' ? 'copies' : 'catalog';
+
+        return view('books', $data);
+    }
+
+    /**
+     * "Select all matching books": every selectable (not condemned) book that
+     * matches the current All Books filters, across all pages, with the fields
+     * the QR label printer needs.
+     * GET /admin/books/matching-ids?collection=Circulation&search=...
+     */
+    public function matchingIds(Request $request)
+    {
+        $books = AdminBookFilters::selectable($request)
+            ->limit(5000)
+            ->get(['id', 'title', 'author', 'accession_number', 'isbn', 'loc_number']);
+
+        return response()->json([
+            'total' => $books->count(),
+            'books' => $books->map(fn (Book $b) => [
+                'id'        => $b->id,
+                'title'     => $b->title,
+                'author'    => $b->author ?? '',
+                'accession' => $b->accession_number ?? '',
+                'isbn'      => $b->isbn ?? '',
+                'callno'    => $b->loc_number ?? '',
+            ])->values(),
         ]);
     }
 
