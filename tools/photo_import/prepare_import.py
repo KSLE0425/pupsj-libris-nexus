@@ -54,6 +54,20 @@ def isbn_ok(isbn: str) -> bool:
     return False
 
 
+def clean_publisher(p: str) -> str:
+    """Open Library publisher -> the form a catalogue shows ('Wiley & Sons, Limited, John' -> 'John Wiley & Sons')."""
+    p = (p or "").strip().strip("[]").strip()
+    if not p or p.lower().rstrip(".]") in ("s.n", "n/a", "unknown", "[s.n"):
+        return ""
+    p = re.sub(r"^Wiley & Sons,.*John$", "John Wiley & Sons", p)
+    p = re.sub(r"^de Gruyter GmbH, Walter$", "Walter de Gruyter", p)
+    p = re.sub(r",?\s+(Limited|Incorporated|Inc\.?|Ltd\.?|Pvt\.?,? Limited|Plc)\.?$", "", p)
+    p = re.sub(r",\s*$", "", p)
+    if p.isupper() and len(p) > 5:
+        p = p.title().replace("Mc Graw", "McGraw")
+    return p
+
+
 def norm(t: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (t or "").lower())
 
@@ -189,6 +203,7 @@ def main() -> int:
         if g.get("note"):
             t["notes"].append(g["note"])
         t["photos"] += len(rows)
+        t.setdefault("groups", []).append(rows)
         for r in rows:
             images.append(dict(title_key=key, photo_id=r["id"], role=photo_role(r["type"]), type=r["type"],
                                rel=r["rel"], accession_on_photo=g.get("acc") or ""))
@@ -220,10 +235,38 @@ def main() -> int:
         if g["list"] is None and g.get("conf") in ("low", "medium"):
             check(key, t["title"], f"[{g['conf']}] " + (g.get("note") or "read from photos"))
 
-    # ---- 3. per-title finishing: publisher fallback, ISBN check, collection
+    # ---- 3. per-title finishing: publisher fallback, ISBN check, collection, images, shelf
+    lookup = {}
+    if (DEST / "publisher_lookup.csv").exists():
+        lookup = {r["key"]: r for r in csv.DictReader(open(DEST / "publisher_lookup.csv", encoding="utf-8-sig"))}
+
+    def image_file(r):
+        suffix = "" if r["rotation"] in ("", "0") else f"_r{r['rotation']}"
+        for name in (f"{r['id']}{suffix}.jpg", f"{r['id']}.jpg"):
+            if (OUT / "images" / name).exists():
+                return f"images/{name}"
+        return ""
+
     for t in titles.values():
         if t["source"] == "list" and t["list"] == "B" and not t["publisher"]:
             t.update(publisher=REX, publisher_source="inferred: same Rex Book Store acquisition (24-PB-050)")
+        lk = lookup.get(t["key"])
+        pub = clean_publisher(lk["publisher"]) if lk else ""
+        if lk and lk["match"].startswith("fair") and "differs" in lk["match"]:
+            pub = ""  # weak title match on another edition: not good enough
+        if not t["publisher"] and pub:
+            t.update(publisher=pub,
+                     publisher_source=f"looked up online (Open Library, {lk['match']}) - verify")
+            check(t["key"], t["title"], f"publisher '{pub}' looked up on Open Library ({lk['match']}; "
+                                        f"matched '{lk['ol_title'][:60]}' by {lk['ol_author'][:40]}) - verify against the book")
+        groups = t.get("groups", [])
+        cover = next((r for rows in groups for r in rows if r["type"] == "title_or_cover"), None)
+        best = max(groups, key=lambda rows: sum(1 for r in rows if r["type"] == "toc"), default=[])
+        contents = [r for r in best if r["type"] == "toc"][:8]
+        t["cover_file"] = image_file(cover) if cover else ""
+        t["contents_files"] = " ".join(f for f in (image_file(r) for r in contents) if f)
+        shelves = Counter(r["shelf"] for rows in groups for r in rows if r.get("shelf"))
+        t["shelf_location"] = f"New Acquisitions, {shelves.most_common(1)[0][0]}" if shelves else ""
         if t["isbn"] and not isbn_ok(t["isbn"]):
             check(t["key"], t["title"], f"ISBN {t['isbn']} fails its check digit - re-read from the book")
         t["collection"] = "Filipiniana" if (t["fil_author"] or t["ph_published"] or t["ph_subject"]) else "Circulation"
@@ -251,7 +294,12 @@ def main() -> int:
     tcols = ["key", "source", "list_no", "list", "title", "author", "publisher", "publisher_source", "year", "edition",
              "isbn", "call_number", "collection", "fil_author", "ph_published", "ph_subject", "copies",
              "copies_with_accession", "copies_photo_verified", "photos", "cover_photo", "contents_photo", "confidence",
-             "notes"]
+             "shelf_location", "cover_file", "contents_files", "review", "notes"]
+    review = defaultdict(list)
+    for c in checks:
+        review[c["title_key"]].append(c["issue"])
+    for t in titles.values():
+        t["review"] = " || ".join(dict.fromkeys(review[t["key"]]))
     per_title = Counter(c["title_key"] for c in copies)
     with_acc = Counter(c["title_key"] for c in copies if c["accession_number"])
     verified = Counter(c["title_key"] for c in copies if c["photo_verified"])

@@ -1,0 +1,381 @@
+<?php
+
+namespace App\Console\Commands;
+
+use App\Models\Book;
+use App\Models\BookCopy;
+use App\Models\BookTocImage;
+use App\Models\CollectionType;
+use App\Services\BarcodeGenerator;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+
+/**
+ * Imports the photographed new-acquisitions shelf (Phase 2 of the photo catalog migration).
+ *
+ *   php artisan import:photo-catalog --dry-run
+ *   php artisan import:photo-catalog
+ *
+ * Reads the files written by tools/photo_import/prepare_import.py (default folder
+ * storage/app/photo-import/import):
+ *   titles.csv  one row per title    -> books
+ *   copies.csv  one row per copy     -> book_copies
+ * and copies each title's cover and contents photos to the public disk
+ * (book_covers/book-{id}-cover.jpg, book_toc/book-{id}-toc-{n}.jpg).
+ *
+ * Writes report-YYYYmmdd-His.csv next to the input: every title with its result
+ * (created / copies added / already imported / failed), barcode, copies and the
+ * points a librarian should review.
+ *
+ * Safe to run again: a title already in the catalog (same title and call number,
+ * or one of its accession numbers already recorded) only gets the copies it is missing.
+ * Each title is saved in its own savepoint, so one bad row never blocks the rest.
+ */
+class ImportPhotoCatalog extends Command
+{
+    protected $signature = 'import:photo-catalog
+        {--dir= : Folder with titles.csv and copies.csv (default: storage/app/photo-import/import)}
+        {--dry-run : Validate and count everything, but save nothing}';
+
+    protected $description = 'Import the photographed book catalog (titles, physical copies, cover and contents images)';
+
+    /** Longest side of the stored cover / contents images, in pixels. */
+    private const IMAGE_MAX = 1400;
+
+    private const CONTENTS_LIMIT = 8;
+
+    private array $report = [];
+
+    private array $writtenFiles = [];
+
+    private array $types = [];
+
+    public function handle(): int
+    {
+        $dir = rtrim($this->option('dir') ?: storage_path('app/photo-import/import'), '/\\');
+        $dryRun = (bool) $this->option('dry-run');
+
+        foreach (['titles.csv', 'copies.csv'] as $file) {
+            if (! is_file("{$dir}/{$file}")) {
+                $this->error("Missing {$dir}/{$file} - run tools/photo_import/prepare_import.py first.");
+
+                return self::FAILURE;
+            }
+        }
+
+        $titles = $this->readCsv("{$dir}/titles.csv");
+        $copies = collect($this->readCsv("{$dir}/copies.csv"))->groupBy('title_key');
+        $imageRoot = dirname($dir); // image paths in titles.csv are relative to storage/app/photo-import
+
+        $this->info(($dryRun ? '[dry run] ' : '') . count($titles) . ' titles, ' . $copies->flatten(1)->count() . ' copies to process.');
+        $bar = $this->output->createProgressBar(count($titles));
+
+        DB::beginTransaction();
+        try {
+            foreach ($titles as $row) {
+                $this->importTitle($row, $copies->get($row['key'], collect())->all(), $imageRoot, $dryRun);
+                $bar->advance();
+            }
+            $dryRun ? DB::rollBack() : DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            $this->deleteWrittenFiles();
+            $bar->finish();
+            $this->newLine();
+            $this->error('Import stopped, nothing was saved: ' . $e->getMessage());
+
+            return self::FAILURE;
+        }
+        $bar->finish();
+        $this->newLine(2);
+
+        $reportPath = $this->writeReport($dir, $dryRun);
+        $this->summary($reportPath, $dryRun);
+
+        return self::SUCCESS;
+    }
+
+    private function importTitle(array $row, array $copyRows, string $imageRoot, bool $dryRun): void
+    {
+        $entry = [
+            'result' => '', 'title_key' => $row['key'], 'book_id' => '', 'barcode' => '', 'title' => $row['title'],
+            'author' => $row['author'], 'publisher' => $row['publisher'], 'publisher_source' => $row['publisher_source'],
+            'collection' => $row['collection'], 'copies_created' => 0, 'accession_numbers' => '',
+            'cover' => '', 'contents_pages' => 0, 'problem' => '', 'review' => $row['review'] ?? '',
+        ];
+
+        try {
+            DB::transaction(function () use ($row, $copyRows, $imageRoot, $dryRun, &$entry) {
+                $accessions = array_values(array_filter(array_column($copyRows, 'accession_number')));
+                $book = $this->findExisting($row, $accessions);
+
+                if ($book === null) {
+                    $book = $this->createBook($row, $copyRows);
+                    $entry['result'] = 'created';
+                }
+
+                $added = $this->addCopies($book, $copyRows, $row);
+                if ($entry['result'] === '') {
+                    $entry['result'] = $added ? 'copies added' : 'already imported';
+                    if ($added) {
+                        $book->increment('copies', count($added));
+                    }
+                }
+
+                $entry['book_id'] = $book->id;
+                $entry['barcode'] = $book->barcode;
+                $entry['copies_created'] = count($added);
+                $entry['accession_numbers'] = implode(' | ', array_filter(array_column($added, 'accession_number')));
+
+                if ($entry['result'] === 'created' && ! $dryRun) {
+                    [$entry['cover'], $entry['contents_pages'], $problem] = $this->attachImages($book, $row, $imageRoot);
+                    if ($problem) {
+                        $entry['problem'] = $problem;
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            $entry['result'] = 'failed';
+            $entry['problem'] = Str::limit($e->getMessage(), 300);
+        }
+
+        $this->report[] = $entry;
+    }
+
+    private function findExisting(array $row, array $accessions): ?Book
+    {
+        if ($accessions) {
+            $copy = BookCopy::whereIn('accession_number', $accessions)->first();
+            if ($copy) {
+                return $copy->book;
+            }
+        }
+
+        $call = $this->clean($row['call_number']);
+
+        return Book::query()
+            ->whereRaw('LOWER(title) = ?', [mb_strtolower($row['title'])])
+            ->where(fn ($q) => $call === null ? $q->whereNull('loc_number') : $q->where('loc_number', $call))
+            ->first();
+    }
+
+    private function createBook(array $row, array $copyRows): Book
+    {
+        $type = $this->collectionType($row['collection']);
+        $primary = collect($copyRows)->pluck('accession_number')->filter()->first();
+        if ($primary && Book::withTrashed()->where('accession_number', $primary)->exists()) {
+            $primary = null; // books.accession_number is unique; the copy row still records it
+        }
+
+        return Book::create([
+            'title'              => $row['title'],
+            'author'             => $this->clean($row['author']) ?? 'Unknown Author',
+            'publisher'          => $this->clean($row['publisher']),
+            'publication_year'   => $this->year($row['year']),
+            'edition'            => $this->clean($row['edition']),
+            'isbn'               => $this->clean($row['isbn']),
+            'loc_number'         => $this->clean($row['call_number']),
+            'accession_number'   => $primary,
+            'shelf_location'     => $this->clean($row['shelf_location'] ?? null),
+            'collection_type_id' => $type?->id,
+            'collection'         => $type?->name,
+            'barcode'            => BarcodeGenerator::next($type?->name),
+            'copies'             => max(count($copyRows), $type?->minCopies() ?? 1),
+            'status'             => 'available',
+            'is_new_acquisition' => true,
+            'is_filipino_author' => (bool) $row['fil_author'],
+            'is_ph_published'    => (bool) $row['ph_published'],
+            'is_ph_subject'      => (bool) $row['ph_subject'],
+        ]);
+    }
+
+    /** @return array<int, array> the copy rows that were saved */
+    private function addCopies(Book $book, array $copyRows, array $row): array
+    {
+        $existing = BookCopy::where('book_id', $book->id)->get();
+        $known = $existing->pluck('accession_number')->filter()->all();
+        $unnumberedLeft = max(0, collect($copyRows)->where('accession_number', '')->count()
+            - $existing->whereNull('accession_number')->count());
+        $next = (int) $existing->max('copy_number');
+        $added = [];
+
+        foreach ($copyRows as $c) {
+            $acc = $this->clean($c['accession_number']);
+            if ($acc !== null && in_array($acc, $known, true)) {
+                continue;
+            }
+            if ($acc === null) {
+                if ($unnumberedLeft === 0) {
+                    continue;
+                }
+                $unnumberedLeft--;
+            }
+
+            $notes = array_filter([
+                $c['photo_verified'] ? 'Seen in the shelf photos (' . count(array_filter(explode(' ', $c['photos']))) . ' photos).' : null,
+                $acc === null ? 'Accession number not recorded - read it from the book.' : null,
+                $next === 0 && ($row['review'] ?? '') !== '' ? 'Review: ' . $row['review'] : null,
+            ]);
+
+            BookCopy::create([
+                'book_id'          => $book->id,
+                'accession_number' => $acc,
+                'copy_number'      => ++$next,
+                'status'           => 'available',
+                'shelf_location'   => $this->clean($row['shelf_location'] ?? null),
+                'source'           => 'photo-import: ' . $c['source'],
+                'notes'            => $notes ? Str::limit(implode(' ', $notes), 2000) : null,
+            ]);
+            $added[] = ['accession_number' => $acc];
+        }
+
+        return $added;
+    }
+
+    /** @return array{0: string, 1: int, 2: ?string} cover path, contents pages stored, problem */
+    private function attachImages(Book $book, array $row, string $imageRoot): array
+    {
+        $problems = [];
+        $cover = '';
+        if ($file = $this->clean($row['cover_file'] ?? null)) {
+            $path = "book_covers/book-{$book->id}-cover.jpg";
+            if ($this->storeImage("{$imageRoot}/{$file}", $path)) {
+                $book->title_cover_image_path = $cover = $path;
+            } else {
+                $problems[] = "cover image {$file} could not be read";
+            }
+        }
+
+        $pages = 0;
+        $files = array_slice(array_filter(explode(' ', $row['contents_files'] ?? '')), 0, self::CONTENTS_LIMIT);
+        foreach ($files as $file) {
+            $path = 'book_toc/book-' . $book->id . '-toc-' . ($pages + 1) . '.jpg';
+            if (! $this->storeImage("{$imageRoot}/{$file}", $path)) {
+                $problems[] = "contents image {$file} could not be read";
+                continue;
+            }
+            $pages++;
+            if ($pages === 1) {
+                $book->toc_image_path = $path;
+            } else {
+                BookTocImage::create(['book_id' => $book->id, 'path' => $path]);
+            }
+        }
+        $book->save();
+
+        return [$cover, $pages, $problems ? implode('; ', $problems) : null];
+    }
+
+    /** Copies a photo to the public disk as a JPEG no larger than IMAGE_MAX on its longest side. */
+    private function storeImage(string $source, string $target): bool
+    {
+        if (! is_file($source) || ! ($img = @imagecreatefromjpeg($source))) {
+            return false;
+        }
+        $w = imagesx($img);
+        $h = imagesy($img);
+        $scale = min(1, self::IMAGE_MAX / max($w, $h));
+        if ($scale < 1) {
+            $resized = imagescale($img, (int) round($w * $scale), (int) round($h * $scale), IMG_BICUBIC);
+            imagedestroy($img);
+            $img = $resized;
+        }
+        ob_start();
+        imagejpeg($img, null, 82);
+        $bytes = ob_get_clean();
+        imagedestroy($img);
+
+        Storage::disk('public')->put($target, $bytes);
+        $this->writtenFiles[] = $target;
+
+        return true;
+    }
+
+    private function deleteWrittenFiles(): void
+    {
+        foreach ($this->writtenFiles as $path) {
+            Storage::disk('public')->delete($path);
+        }
+    }
+
+    private function collectionType(?string $name): ?CollectionType
+    {
+        $name = $this->clean($name) ?? 'Circulation';
+
+        return $this->types[$name] ??= CollectionType::where('name', $name)->first();
+    }
+
+    private function year(?string $value): ?int
+    {
+        $y = (int) $this->clean($value);
+
+        return ($y >= 1901 && $y <= 2155) ? $y : null; // MySQL YEAR range
+    }
+
+    private function clean(mixed $value): ?string
+    {
+        $value = trim((string) $value);
+
+        return $value === '' ? null : $value;
+    }
+
+    /** @return array<int, array<string, string>> */
+    private function readCsv(string $path): array
+    {
+        $fh = fopen($path, 'r');
+        $header = fgetcsv($fh, escape: '');
+        $header[0] = preg_replace('/^\xEF\xBB\xBF/', '', $header[0]); // UTF-8 BOM
+        $rows = [];
+        while (($line = fgetcsv($fh, escape: '')) !== false) {
+            if ($line === [null]) {
+                continue;
+            }
+            $rows[] = array_combine($header, array_pad($line, count($header), ''));
+        }
+        fclose($fh);
+
+        return $rows;
+    }
+
+    private function writeReport(string $dir, bool $dryRun): string
+    {
+        $path = $dir . '/report-' . ($dryRun ? 'dry-run-' : '') . now()->format('Ymd-His') . '.csv';
+        $fh = fopen($path, 'w');
+        fwrite($fh, "\xEF\xBB\xBF");
+        fputcsv($fh, array_keys($this->report[0] ?? ['result' => '']), escape: '');
+        foreach ($this->report as $r) {
+            fputcsv($fh, $r, escape: '');
+        }
+        fclose($fh);
+
+        return $path;
+    }
+
+    private function summary(string $reportPath, bool $dryRun): void
+    {
+        $rows = collect($this->report);
+        $count = fn (string $result) => $rows->where('result', $result)->count();
+
+        $this->table(['Result', 'Titles', 'Copies'], [
+            ['Books created', $count('created'), $rows->where('result', 'created')->sum('copies_created')],
+            ['Copies added to an existing book', $count('copies added'), $rows->where('result', 'copies added')->sum('copies_created')],
+            ['Already imported (nothing to do)', $count('already imported'), 0],
+            ['Failed', $count('failed'), 0],
+        ]);
+
+        if (! $dryRun) {
+            $this->line('Covers attached: ' . $rows->where('cover', '!=', '')->count()
+                . ', contents pages: ' . $rows->sum('contents_pages')
+                . ', image problems: ' . $rows->where('problem', '!=', '')->where('result', '!=', 'failed')->count());
+            $this->line('Titles flagged for review: ' . $rows->where('review', '!=', '')->count());
+        }
+        foreach ($rows->where('result', 'failed') as $f) {
+            $this->warn("Failed {$f['title_key']} {$f['title']}: {$f['problem']}");
+        }
+        $this->line('Books in the catalog now: ' . Book::count() . ' titles, '
+            . Book::sum('copies') . ' copies on the shelf, ' . BookCopy::count() . ' copy records.');
+        $this->info("Report: {$reportPath}");
+    }
+}
