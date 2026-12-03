@@ -1,0 +1,396 @@
+"""
+Transcription of the 3-23-3036 photo batch (read by eye from review/sequences, cross-checked against OCR).
+Same format as book_groups.py: one entry = one physical copy.
+
+  folder   key into FOLDERS
+  photos   (first, last) file-name fragments, inclusive, in shooting order; or a list of fragments,
+           where "CODE:fragment" takes the photo from another folder (two people shot the same shelf,
+           so one book's photos can be split over two folders)
+  list     always None (no printed acquisition lists in this batch)
+  acc      accession number exactly as read (stamp / barcode sticker / handwritten), None if not visible
+  ph       (filipino_author, ph_published, ph_subject)
+  conf     high = read clearly; medium = one detail inferred; low = needs a look by the librarian
+
+Books that are already catalogued carry the catalog's title and author so the duplicate check can match them;
+their copies are skipped (accession on record) or held for review (no accession visible).
+Photos inside a range of the 02-12-2026 transcription (same camera, same shooting sequence) carry the
+accession number read there.
+"""
+
+FOLDERS = {
+    "AL": "Books/Alexis",
+    "TR": "Books/Trunks/1",
+    "G21": "Books/Gio/2nd row 1st colums",
+    "G22": "Books/Gio/2nd row 2nd column",
+    "A1": "Books/New Acquisitions/1st Row 1st Column/Alexis",
+    "B11": "Books/New Acquisitions/1st Row 1st Column/Book 1.1",
+    "BK2": "Books/New Acquisitions/1st Row 1st Column/Books2",
+    "A2": "Books/New Acquisitions/1st Row 2nd Column/Alexis",
+    "G2": "Books/New Acquisitions/1st Row 2nd Column/gio",
+    "R2": "Books/New Acquisitions/2nd Row 1st Column/Books",
+    "R22": "Books/New Acquisitions/2nd Row 2nd Column",
+    "R3": "Books/New Acquisitions/3rd Row 1st Column/Alexis",
+    "R3G": "Books/New Acquisitions/3rd Row 1st Column/Gio",
+    "R32": "Books/New Acquisitions/3rd Row 2nd Column",
+    "TOP": "Books/New Acquisitions/top shelves",
+}
+
+REX = "Rex Book Store, Inc."
+ADMU = "Ateneo de Manila University Press"
+BUGHAW = "Bughaw, an imprint of Ateneo de Manila University Press"
+TUTTLE = "Tuttle Publishing"
+WILEY = "John Wiley & Sons"
+BANDOLIN = "Bandolin Enterprise"
+RANDOM = "Random Publications"
+PH = (True, True, True)
+PH_AUTHOR_SUBJ = (True, False, True)
+PH_AUTHOR_PUB = (True, True, False)
+FOREIGN = (False, False, False)
+OLD = "stamp (read in the 02-12-2026 batch, same shooting sequence)"
+
+
+def have(folder, photos, title, author, acc=None, acc_src="", **kw):
+    """A copy of a book that is already catalogued (title/author as in the catalog)."""
+    return dict(folder=folder, photos=photos, list=None, acc=acc, acc_src=acc_src, title=title, author=author,
+                ph=kw.pop("ph", FOREIGN), conf=kw.pop("conf", "high"), **kw)
+
+
+def new(folder, photos, title, author, acc=None, acc_src="", **kw):
+    """A copy of a book that is not in the catalog yet."""
+    return dict(folder=folder, photos=photos, list=None, acc=acc, acc_src=acc_src, title=title, author=author, **kw)
+
+
+GROUPS = [
+    # ------------------------------------------------------------ 1st Row 1st Column / Alexis (all catalogued)
+    have("A1", ("IMG_0178", "IMG_0185"), "Entrepreneurship in tourism and hospitality",
+         "Eunice Mareth Q. Areola, Ronald G. Manzano, Fernando V. Trinidad III", publisher=REX, ph=PH,
+         note="stamp on the title page not legible"),
+    have("A1", ("IMG_0190", "IMG_0193"), "Uniquely Japan : a comic book artist's personal favs", "Abby Denson",
+         acc="24-042488", acc_src=OLD),
+    have("A1", ["IMG_0196"], "Cool Japan guide : fun in the land of manga, lucky cats and ramen", "Abby Denson",
+         acc="24-042448", acc_src=OLD),
+    have("A1", ["IMG_0224"], "Slaves in the family", "Edward Ball", note="contents page only"),
+    have("A1", ["IMG_0252"], "Tour and travel management", "Herrera, M.D.", acc="24-040762", acc_src=OLD, ph=PH),
+    have("A1", ["IMG_0260"], "Tour and travel management", "Herrera, M.D.", acc="24-040761", acc_src=OLD, ph=PH),
+    have("A1", ("IMG_0299", "IMG_0300"), "Tourism and hospitality marketing", "Maria Criselda G. Gatchalian-Badilla",
+         acc="24-040860", acc_src=OLD, ph=PH),
+    have("A1", ("IMG_0306", "IMG_0312"), "Tourism and hospitality marketing", "Maria Criselda G. Gatchalian-Badilla",
+         acc="24-040861", acc_src="stamp", ph=PH),
+    have("A1", ("IMG_0316", "IMG_0317"), "Tourism policy planning and development", "Reil G. Cruz",
+         acc="24-040679", acc_src=OLD, ph=PH),
+    have("A1", ("IMG_0329", "IMG_0337"), "Tourism policy planning and development", "Reil G. Cruz", ph=PH,
+         note="back sticker G 155.A75 .C78 2022 - barcode digits not legible"),
+    have("A1", ["IMG_0346"], "Leisure Services Management", "Amy R. Hurd, Robert J. Barcelona",
+         acc="00000234", acc_src=OLD),
+    have("A1", ["IMG_0354"], "Introduction to theory-driven program evaluation", "Stewart I. Donaldson",
+         acc="24-043014", acc_src=OLD),
+    have("A1", ("IMG_0359", "IMG_0367"), "Crisis and inequality", "Mattias Vermeiren", acc="042636",
+         acc_src="stamp (partly visible)"),
+    have("A1", ("IMG_0374", "IMG_0380"), "Basic microeconomics (Philippine edition)",
+         "William J. Baumol, Alan S. Blinder, John L. Solow", acc="039566", acc_src="stamp"),
+    have("A1", ("IMG_0382", "IMG_0393"), "Strategic management : competitiveness and globalization",
+         "Michael A. Hitt, R. Duane Ireland, Robert E. Hoskisson", acc="039466", acc_src=OLD),
+    have("A1", ("IMG_0395", "IMG_0397"), "Corporate cybersecurity", "John Jackson", acc="042626", acc_src="stamp"),
+
+    # ------------------------------------------------------------ 1st Row 1st Column / Book 1.1, Books2 (catalogued)
+    have("B11", ("IMG_4330", "IMG_4334"), "Heritage tourism", "Danny Cabulay", acc="24-040841", acc_src="stamp", ph=PH),
+    have("B11", ("IMG_4338", "IMG_4339"), "Heritage tourism", "Danny Cabulay", acc="24-040842", acc_src="stamp", ph=PH),
+    have("B11", ("IMG_4343", "IMG_4360"), "Entrepreneurship in tourism and hospitality",
+         "Eunice Mareth Q. Areola, Ronald G. Manzano, Fernando V. Trinidad III", acc="24-040800", acc_src="stamp", ph=PH),
+    have("B11", ("IMG_4363", "IMG_4366"), "Research in tourism",
+         "Grant B. Cornell, Daryl Ace V. Cornell, Jame Monren T. Mercado", acc="24-040821", acc_src="stamp", ph=PH),
+    have("BK2", ("133339", "133504"), "Research in tourism",
+         "Grant B. Cornell, Daryl Ace V. Cornell, Jame Monren T. Mercado", acc="24-040819", acc_src=OLD, ph=PH),
+    have("BK2", ("133650", "133743"), "Global culture and tourism geography", "Lynn U. Donesa, Lilibeth Aragon",
+         acc="24-040899", acc_src="stamp", ph=PH),
+    have("BK2", ("134134", "134319"), "Global culture and tourism geography", "Lynn U. Donesa, Lilibeth Aragon",
+         acc="24-040901", acc_src="stamp", ph=PH),
+
+    # ------------------------------------------------------------ 1st Row 2nd Column / Alexis, gio
+    have("A2", ["IMG_0803"], "The black bestiary : a phantasmagoria of monsters and myths from the Philippines",
+         "David Hontiveros, Budjette Tan", ph=PH_AUTHOR_SUBJ, note="cover only"),
+    have("G21", ["G2:135908", "135817", "135937", "135948", "140001"], "[Microsoft] Project 2019 for dummies",
+         "Cynthia Snyder Dionisio", note="cover + contents only"),
+    new("G2", ("140011", "140033"), "Economic development", "Emerson G. Cabudol", publisher=REX,
+        edition="First edition", ph=PH, conf="medium",
+        note="cover + brief contents only; no copyright page or accession stamp photographed"),
+    have("G21", ["G2:140415", "140438", "140442"], "A course module for national service training program I (NSTP I)",
+         "Raphael M. Ferrer, Eric Paul D. Peralta, Herald Ian C. Guiwa, Eugene Raymond P. Crudo", publisher=REX, ph=PH,
+         note="cover + contents only"),
+    new("G21", ["140548", "140715", "G2:140625", "G2:140631", "G2:140700", "G2:140710"], "Chemistry entrepreneurship",
+        "Javier Garcia-Martinez, Kunhao Li (editors); foreword by Robert Langer", publisher="Wiley-VCH", ph=FOREIGN,
+        conf="medium", note="cover + contents only; no copyright page or accession stamp photographed"),
+
+    # ------------------------------------------------------------ Gio / 2nd row 1st column
+    new("G21", ("140259", "140324"), "Good governance and social responsibility",
+        "Danilo Lorenzo S. Delos Santos, Leveric T. Ng", publisher=REX, edition="First edition", ph=PH, conf="medium",
+        note="cover + contents only; no copyright page or accession stamp photographed"),
+    have("G21", ["140915", "140919", "141332"], "Transportation management",
+         "Lynn U. Donesa, Lilibeth C. Aragon, Maria Cristina N. Asuncion, April Grace M. Sacueza", publisher=REX, ph=PH,
+         conf="low", note="back sticker reads HE 151 .D66 2023 (catalog #433 has HE 151 .D66 2022); barcode not legible"),
+    new("G21", ["141224"], "International business and trade", "Norma Dy Lopez-Mariano", acc="24-039286",
+        acc_src="sticker", publisher=REX, isbn="9786210443769", call="HD 62.4 .M37 2023", ph=PH, conf="medium",
+        note="back cover only - title from the blurb"),
+
+    # ------------------------------------------------------------ Gio / 2nd row 2nd column + 3rd Row 1st Column / Gio
+    # (one person, two folders: the photos of a book are often split between G22 and R3G)
+    have("G22", ["142211", "R3G:142142"], "Microsoft 365 For Dummies", "Jennifer Reed", note="contents only"),
+    have("G22", ["142312", "142346", "R3G:142351", "R3G:142359", "R3G:142412"], "Access For Dummies",
+         "Laurie Ann Ulrich, Ken Cook", note="contents only"),
+    have("G22", ("142433", "142459"), "Office 2019 all-in-one", "Peter Weverka", acc="043292", acc_src="stamp"),
+    new("G22", ["142530", "142618", "R3G:142609"], "Accounting disrupted : how digitalization is changing finance",
+        "Al Bhimani", publisher=WILEY, ph=FOREIGN, conf="medium",
+        note="cover + contents only; no copyright page or accession stamp photographed"),
+    new("G22", ["142657", "142719", "R3G:142626", "R3G:142634"], "Elites and ilustrados in Philippine culture",
+        "Caroline S. Hau", acc="22-041188", acc_src="sticker + stamp 041188", publisher=ADMU, year=2017,
+        isbn="9789715507790", call="HM 621.P6 H38 2020", ph=PH, conf="high",
+        note="copyright 2017, third printing 2020"),
+    new("G22", ["142732", "142818", "142914", "142919", "R3G:142825", "R3G:142847"], "[Accounting for special transactions]",
+        "Zeus Vernon B. Millan", acc="SJ-0018", acc_src="sticker", publisher=BANDOLIN, year=2024,
+        call="HF 5635 .M55 2024", ph=PH, conf="medium",
+        note="title inferred from the contents (partnerships, corporate liquidation, joint arrangements, franchise, "
+             "consignment, installment sales, home office/branch, insurance, BOT); title page not photographed"),
+    new("G22", ("142959", "143007"), "Conceptual framework & accounting standards", "Zeus Vernon B. Millan",
+        acc="SJ-0016", acc_src="sticker", publisher=BANDOLIN, year=2025, edition="2025 edition",
+        call="HF 5626 .M55 2025", ph=PH, conf="high"),
+    have("R3G", ("143536", "143542"), "Professional development and applied ethics", "Danny Araneta Cabulay",
+         acc="24-040599", acc_src="sticker (c.1)", ph=PH),
+    have("G22", ["143645", "143732", "143740", "R3G:143714", "R3G:143754", "143802"],
+         "Professional development and applied ethics", "Danny Araneta Cabulay", acc="24-040601",
+         acc_src="sticker (c.3) + stamp", ph=PH),
+    new("G22", ["143826", "143852", "R3G:143910", "143934"], "Accounting research methods", "Danny Araneta Cabulay",
+        acc="24-039306", acc_src="sticker + stamp", publisher=REX, year=2022, edition="First edition",
+        call="HF 5630 .C33 2022", ph=PH, conf="high"),
+    new("G22", ["144022", "R3G:144046", "R3G:144055", "144058", "R3G:144109"], "[Accountancy research in practice]",
+        "Danny Araneta Cabulay", acc="24-039326", acc_src="sticker", publisher=REX, year=2022,
+        call="HF 5630 .C338 2022", ph=PH, conf="low",
+        note="title taken from the first chapter of the contents; cover and title page not photographed"),
+    have("G22", ["144148", "144209", "144219", "R3G:144235"], "Professional development and applied ethics",
+         "Danny Araneta Cabulay", acc="24-040602", acc_src="sticker + stamp", ph=PH),
+    new("G22", ["144251", "144304", "144315", "144330", "R3G:144319", "R3G:144403"],
+        "Conceptual framework and accounting standards", "Eugenio V. Villaceran", acc="039346", acc_src="stamp",
+        publisher=REX, edition="First edition", ph=PH, conf="high",
+        note="stamp shows no year prefix - imported exactly as stamped"),
+    new("R3G", ["144430", "G22:144440"],
+        "RFBT : regulatory framework for business transactions : CPA MCQ reviewer. Part I", "Andrix D. Domingo",
+        acc="24-039266", acc_src="sticker", publisher="Coaching for Results Publishing", year=2023,
+        edition="2023 edition", isbn="9786218205062", call="HF 5667 .D66 2023 pt.1", ph=PH, conf="medium",
+        note="cover + back cover only"),
+    new("R3G", ["144537", "144552"],
+        "RFBT : regulatory framework for business transactions : CPA MCQ reviewer. Part II", "Andrix D. Domingo",
+        acc="24-039221", acc_src="sticker + stamp", publisher="Coaching for Results Publishing", year=2023,
+        edition="2023 edition", isbn="9786218205079", call="HF 5667 .D66 2023 pt.2", ph=PH, conf="high"),
+    new("G22", ["145818", "145824", "R3G:145840", "145846", "145905"], "Managerial economics in the 21st century",
+        "Christian Eligius A. Jimenez", acc="24-039366", acc_src="sticker + stamp", publisher=REX, year=2022,
+        edition="First edition", call="HD 30.22 .J56 2022", ph=PH, conf="high"),
+    have("G22", ("145928", "150100"), "HBR Guide to Thinking Strategically", "Unknown Author",
+         acc="22-035418", acc_src="sticker + stamp", call="HD 30.28 .H37 2019"),
+    have("R3G", ("145921", "150016"), "HBR Guide to Thinking Strategically", "Unknown Author",
+         acc="22-035419", acc_src="sticker (c.2) + stamp", call="HD 30.28 .H37 2019"),
+    have("G22", ["150117", "150125", "R3G:150152", "R3G:150212", "R3G:150218", "R3G:150224"],
+         "Crafting & Executing Strategy", "Thompson, Peteraf, Gamble, Strickland", acc="035430", acc_src="stamp"),
+    have("G22", ["150257", "R3G:150316", "150327", "150353", "R3G:150359"], "Foundations of Business",
+         "Pride, Hughes, Kapoor", acc="036092", acc_src="stamp"),
+    have("G22", ["R3G:150412", "150453"], "Principles of Business", "Dlabay, Burrow, Kleindl",
+         note="back sticker HD 31.2 .D53 2019 - barcode digits not legible"),
+    have("G22", ["150509", "R3G:150517", "150547", "150601", "R3G:151326"], "Management 14e",
+         "Thomas S. Bateman & Robert Konopaske", note="back sticker HD 31 .B38 2021 c.1 - barcode digits not legible"),
+    have("G22", ["R3G:151547", "151613", "R3G:151628"], "Fundamentals of Supply Chain Theory",
+         "Lawrence V. Snyder, Zuo-Jun Max Shen"),
+    have("G22", ["151645", "R3G:151711"], "Corporate Social Responsibility", "Michael Blowfield, Alan Murray",
+         acc="22-035417", acc_src="sticker"),
+
+    # ------------------------------------------------------------ 2nd Row 1st Column / Books
+    have("R2", ("141651", "141742"), "3G Handy Guide: Sales Management", "Unknown Author", acc="036093",
+         acc_src="stamp", call="HF 5438 .T47 2019"),
+    have("R2", ("143811", "143845"), "Accounting for business combinations (Advanced accounting 2)",
+         "Zeus Vernon B. Millan", acc="SJ-0013", acc_src="handwritten", ph=PH),
+    have("R2", ("144300", "144547"), "Intermediate accounting 3", "Zeus Vernon B. Millan", acc="SJ-0012",
+         acc_src="sticker", ph=PH),
+    have("R2", ("144556", "145223"), "Intermediate accounting 2", "Zeus Vernon B. Millan", acc="SJ-0009",
+         acc_src="sticker", publisher=BANDOLIN, year=2025, edition="2025 edition", isbn="9786218029170",
+         call="HF 5635 .M55 2025 v.2", ph=PH,
+         note="cover, copyright page and sticker SJ-0009 v.2 c.1 - catalog #726 '[Intermediate accounting 2]' "
+              "was created from its contents pages without an accession number"),
+    have("R2", ("145341", "145601"), "Intermediate accounting 1A", "Zeus Vernon B. Millan", acc="SJ-0010",
+         acc_src="sticker", ph=PH),
+    have("R2", ["150808"], "Intermediate accounting 1B", "Zeus Vernon B. Millan", acc="SJ-0011", acc_src="sticker",
+         ph=PH),
+    have("R2", ("150825", "151355"), "Government accounting & accounting for non-profit organizations",
+         "Zeus Vernon B. Millan", acc="SJ-0014", acc_src="handwritten on the title page", publisher=BANDOLIN,
+         year=2024, call="HJ 9801 .M55 2024", ph=PH, conf="medium",
+         note="catalog #729 has SJ-0015 (sticker c.2) - SJ-0014 is probably c.1; shot at the same time as SJ-0015 "
+              "in the 02-12-2026 batch, so a second physical copy"),
+
+    # ------------------------------------------------------------ 2nd Row 2nd Column
+    new("R22", ("170231", "170319"), "Guide to operating systems", "Greg Tomsho", acc="24-043375", acc_src="stamp",
+        publisher="Cengage Learning", year=2017, edition="Fifth edition", isbn="9781305107649", ph=FOREIGN,
+        conf="high"),
+    new("R22", ("170325", "170413"), "Operating system", "Suchi Jain", acc="24-043385", acc_src="sticker",
+        publisher=RANDOM, year=2020, call="QA 76.76.O63 .J35 2020", ph=FOREIGN, conf="medium",
+        note="ISBN on the copyright page not fully legible (978-93-5269-116-6?)"),
+    have("R22", ("170455", "170501"), "Secure searchable encryption and data management", "Brij B. Gupta, Mamta",
+         note="contents only"),
+    new("R22", ("170509", "170637"), "Designing big data platforms", "Yusuf Aytas", acc="23-042654",
+        acc_src="sticker (blurry)", publisher=WILEY, year=2021, isbn="9781119690924", call="QA 76.9.B45 .A98 2021",
+        ph=FOREIGN, conf="medium", note="barcode on the sticker is blurry - accession read as 23-042654, check"),
+    have("R22", ("170651", "170654"), "Blockchain, big data and machine learning", "Neeraj Kumar, N. Gayathri"),
+    have("R22", ("170728", "170802"), "Essentials of blockchain technology", "Kuan-Ching Li, Xiaofeng Chen",
+         acc="043032", acc_src="stamp"),
+    have("R22", ["170817"], "A course module for teaching math in primary grades", "Riza C. Gusano", ph=PH),
+    new("R22", ("171310", "171409"), "Bioethics : an anthology", "Udo Schuklenk, Peter Singer (editors)",
+        publisher="Wiley Blackwell", edition="Fourth edition", ph=FOREIGN, conf="medium",
+        note="cover + contents only; no accession stamp photographed"),
+    new("R22", ["171446"], "Countering Covid-19 : case studies in crisis response",
+        "Edilberto C. de Jesus, Manuel M. Dayrit, Ivyrose S. Baysic", acc="041038", acc_src="stamp",
+        publisher=BUGHAW, year=2021, isbn="9786214481095", ph=PH, conf="medium",
+        note="copyright page only; the year prefix of the stamp is not legible"),
+    have("R22", ("171532", "171539"), "Classic case studies in psychology", "Geoff Rolls", note="contents only"),
+    have("R22", ("171556", "171609"), "Present-centered group therapy for PTSD", "Melissa S. Wattenberg",
+         acc="042998", acc_src="stamp"),
+    new("R22", ("171638", "171722"), "Adobe Creative Cloud all-in-one for dummies",
+        "Jennifer Smith, Christopher Smith", publisher=WILEY, edition="3rd edition", ph=FOREIGN, conf="medium",
+        note="cover + contents only; no copyright page or accession stamp photographed"),
+    new("R22", ["171804"], "Web programming", "Anju Gautam", acc="24-043365", acc_src="sticker", publisher=RANDOM,
+        year=2022, call="TK 5105.888 .G38 2022", ph=FOREIGN, conf="medium", note="back cover only"),
+    new("R22", ["171913"], "Illustrated handbook of data communication networks", "Unknown Author",
+        acc="24-043390", acc_src="sticker", publisher="3G E-Learning", year=2018, isbn="9781680949735",
+        call="TK 5105.5 .I45 2018", ph=FOREIGN, conf="medium", note="back cover only; no author on the cover"),
+    have("R22", ("171946", "171959"), "Introduction to computer networking", "Gerald Davies", acc="043268",
+         acc_src="stamp"),
+    have("R22", ["172252"], "Taste the World: Chocolate", "Unknown Author", note="cover only"),
+    have("R22", ("172416", "172430"), "Taste the World: Rice", "Unknown Author",
+         note="spine label reads SB 191 .R5 R53 2020; catalog #497 has TX 191 .R5 R53 2020; stamp not legible"),
+    have("R22", ["172452"], "Taste the World: Garlic", "Unknown Author", note="back cover; barcode not legible"),
+    have("R22", ("172521", "172526"), "Taste the World: Sugar", "Unknown Author", note="barcode not legible"),
+    have("R22", ("172537", "172549"), "Taste the World: Potato", "Unknown Author", note="stamp not legible"),
+    have("R22", ("172644", "172849"), "Operations Management", "Cachon, Terwiesch", note="contents only"),
+    have("R22", ("173354", "173448"), "The Six Sigma Handbook", "Thomas Pyzdek & Paul Keller", acc="22-035429",
+         acc_src="sticker"),
+    new("R22", ["173643"], "The Asian hot pot cookbook : family-friendly one pot meals", "Amy Kimoto-Kahn",
+        publisher=TUTTLE, ph=FOREIGN, conf="medium", note="cover only"),
+    new("R22", ["173830"], "Tokyo izakaya : delicious pub recipes from six popular Tokyo eateries", "Unknown Author",
+        publisher=TUTTLE, ph=FOREIGN, conf="medium", note="cover only; no author on the cover (six restaurants)"),
+    new("R22", ("173932", "174007"), "The Korean table", "Taekyung Chung, Debra Samuels", acc="042478",
+        acc_src="stamp", publisher=TUTTLE, call="TX 724.5.K65 .C48 2022", ph=FOREIGN, conf="high"),
+    new("R22", ("174048", "174100"), "The food of Malaysia", "Unknown Author", publisher=TUTTLE, ph=FOREIGN,
+        conf="low", note="back cover + contents; author and stamp not legible"),
+    new("R22", ("174253", "174315"), "Pulutan! : Filipino bar bites, appetizers and street eats", "Marvin Gapultos",
+        publisher=TUTTLE, ph=PH_AUTHOR_SUBJ, conf="medium",
+        note="stamp only partly legible (04246?) - accession left blank"),
+
+    # ------------------------------------------------------------ 3rd Row 1st Column / Alexis (all catalogued)
+    have("R3", ("IMG_0415", "IMG_0417"), "Cost accounting and control (Philippine edition)", "Colin Drury",
+         acc="24-039406", acc_src=OLD),
+    have("R3", ("IMG_0420", "IMG_0431"), "Fundamentals of Cost Accounting", "William Lanen, Shannon Anderson",
+         acc="00000207", acc_src="stamp"),
+    have("R3", ("IMG_0434", "IMG_0445"), "Fundamentals of Cost Accounting", "William Lanen, Shannon Anderson",
+         acc="036090", acc_src="stamp"),
+    have("R3", ("IMG_0450", "IMG_0459"), "Introductory Econometrics for Finance", "Chris Brooks", acc="22-035459",
+         acc_src=OLD),
+    have("R3", ("IMG_0464", "IMG_0475"), "Finance: Applications & Theory", "Cornett, Adair, Nofsinger",
+         acc="036109", acc_src="stamp"),
+    have("R3", ("IMG_0484", "IMG_0491"), "Analysis for Financial Management", "Robert Higgins, Jennifer Koski, Todd Mitton",
+         acc="035457", acc_src="stamp"),
+    have("R3", ["IMG_0511"], "Filipino leadership : stories and science", "Mendiola Teng-Calleja, Ma. Regina M. Hechanova",
+         acc="041058", acc_src="stamp", ph=PH),
+    have("R3", ["IMG_0526"], "A case study approach to educational leadership", "Sharon D. Kruse, Julie A. Gray",
+         acc="042837", acc_src="stamp"),
+    have("R3", ["IMG_0535"], "Assessment in learning 2", "Marilyn Ubina-Balagtas", ph=PH, note="contents only"),
+    have("R3", ["IMG_0541"], "Assessment in learning 1", "Marilyn Ubina-Balagtas", ph=PH, note="contents only"),
+    have("R3", ["IMG_0549"], "Facilitating learner-centered teaching", "Teresita Tabbada-Rungduin", ph=PH,
+         call="LB 2331 .R86 2021", note="back sticker LB 2331 .R86 2021 - barcode digits not legible"),
+    have("R3", ["IMG_0550"], "A course module for teaching internship", "Ericson M. Reyes, John Amiel A. Rivera, Trixie Marie J. Sison",
+         call="LB 2157 .R49 2021", ph=PH,
+         note="the cover gives the title 'A Course Module for Teaching Internship' - catalog #738 has the "
+              "bracketed guess '[Course module: teaching internship portfolio]'"),
+
+    # ------------------------------------------------------------ 3rd Row 2nd Column (all catalogued)
+    have("R32", ("175037", "175146"), "Managing Hospitality Organizations", "Robert C. Ford & Michael C. Sturman",
+         acc="034916", acc_src="stamp"),
+    have("R32", ("175238", "175355"), "Applied business tools and technologies in hotel and restaurant management (HRM)",
+         "Richard Philip A. Gonzalo, Calixto Terence I. Obong", acc="24-040581", acc_src="stamp + sticker (c.3)", ph=PH),
+    have("R32", ("175435", "175439"), "Applied business tools and technologies in hotel and restaurant management (HRM)",
+         "Richard Philip A. Gonzalo, Calixto Terence I. Obong", acc="24-040582", acc_src="stamp", ph=PH),
+    have("R32", ("175446", "175521"), "Restaurant Concepts, Management, and Operations", "John R. Walker",
+         acc="036104", acc_src="stamp"),
+    have("R32", ("175607", "175624"), "Fundamentals in lodging operations", "Sarah Monzon-Po", acc="24-040619",
+         acc_src="stamp", ph=PH),
+    have("R32", ("175658", "175713"), "Fundamentals in lodging operations", "Sarah Monzon-Po", acc="24-040620",
+         acc_src="stamp", ph=PH),
+    have("R32", ("175853", "175915"), "A course module for personhood education", "Mark Anthony V. Bercando",
+         acc="24-040433", acc_src="stamp", ph=PH),
+
+    # ------------------------------------------------------------ top shelves
+    have("TOP", ("180032", "180037"), "Positive psychology : theory, research and applications",
+         "Ilona Boniwell, Aneta D. Tunariu", note="back sticker barcode not legible"),
+    new("TOP", ("180103", "180117"), "A course module for understanding the self",
+        "Eden Joy Alata, Roseanne Cabrera, R. A. Pawilen; Greg Tabios Pawilen, coordinator", acc="24-039854",
+        acc_src="stamp", publisher=REX, year=2021, call="BF 697 .A43 2021", ph=PH, conf="high"),
+    have("TOP", ["180135"], "The field study in social psychology", "Tomasz Grzyb and Dariusz Dolinski",
+         note="cover only"),
+    have("TOP", ("180309", "180320"), "Social psychology of helping relations", "Arie Nadler", acc="043020",
+         acc_src="stamp"),
+    have("TOP", ["180352"], "Grief, bereavement and meaning making in older people", "Haimin Pan",
+         note="contents only"),
+    new("TOP", ["180548"], "A course module for ethics",
+        "Oscar G. Bulaong Jr., Albert M. Lagliva, Michael Ner E. Mariano, Mark Joseph T. Calano, "
+        "Jesus Deogracias Z. Principe; Greg Tabios Pawilen, coordinator", publisher=REX, ph=PH, conf="medium",
+        note="cover only; no copyright page or accession stamp photographed"),
+    new("TOP", ("180727", "180750"), "A course module for readings in Philippine history",
+        "John Lee Candelaria, Veronica C. Alporha, Ayshia F. Kunting", publisher=REX, ph=PH, conf="medium",
+        note="cover + contents only; accession stamp cut off at the edge of the contents page"),
+    new("TOP", ("180804", "180835"), "Readings in Philippine history", "Horacio de la Costa, S.J.", acc="SJ-0004",
+        acc_src="sticker", publisher="Bookmark, Inc.", year=1992, isbn="9715690459", call="DS 653 .D332 1992",
+        ph=PH, conf="high", note="sticker says c.2"),
+    have("TOP", ("180921", "180948"), "The Philippines is not a small country", "Gideon Lasco", acc="22-041103",
+         acc_src="sticker (c.2)", ph=PH, conf="low",
+         note="two numbers on this copy: stamp 041063 on the copyright page, barcode sticker 22-041103 on the back"),
+    have("TOP", ["181012"], "The promise of the foreign", "Vicente L. Rafael", ph=PH_AUTHOR_SUBJ, note="cover only"),
+    new("TOP", ("181149", "181250"), "Jose Rizal : liberalismo at ang balintuna ng kolonyalidad",
+        "Lisandro E. Claudio; isinalin ni Jan Mikael dL. Co", acc="22-041118", acc_src="sticker (c.2)",
+        publisher=BUGHAW, year=2020, isbn="9789715509466", call="DS 675.8.R5 C36 2020", ph=PH, conf="low",
+        note="two numbers on this copy: stamp 041073 on the copyright page, barcode sticker 22-041118 on the back - "
+             "the sticker number is used"),
+    new("TOP", ("181513", "181529"),
+        "Knowledge and pacification : on the U.S. conquest and the writing of Philippine history",
+        "Reynaldo C. Ileto", acc="041193", acc_src="stamp", publisher=ADMU, year=2017, isbn="9789715507783",
+        ph=PH, conf="high", note="stamp shows no year prefix - imported exactly as stamped"),
+    new("TOP", ("181607", "181619"),
+        "Children of the postcolony : Filipino intellectuals and decolonization, 1946-1972",
+        "Charlie Samuya Veric", acc="041098", acc_src="stamp", publisher=ADMU, year=2020, isbn="9789715509824",
+        ph=PH, conf="high", note="stamp shows no year prefix - imported exactly as stamped"),
+    have("TOP", ["181713"], "American Imperial Pastoral", "Rebecca Tinio McKenna", ph=PH_AUTHOR_SUBJ,
+         note="cover only"),
+    have("TOP", ["181756"], "Manila, City of Islands", "Edwin Wise", acc="041138", acc_src="stamp", ph=PH),
+]
+
+# Photos looked at and deliberately left out of every group
+SKIPPED = {
+    "AL:IMG_0": "Books/Alexis: bound PUP capstone projects / theses and thesis-directory pages - theses are not "
+                "catalogued from this batch",
+    "TR:IMG_2026": "Books/Trunks/1: thesis-directory pages, bound theses already on record, printed accession lists",
+    "B11:IMG_4370": "'Brief contents' page of a hospitality-services book - no cover or copyright page",
+    "G2:135626": "contents of an international-trade book - no cover (possibly International Business and Trade, "
+                 "Lopez-Mariano)",
+    "G2:135710": "contents of a Rex 'Business Management Review / strategic business analysis' book - no cover",
+    "G2:135725": "contents of a Rex 'Business Management Review / strategic business analysis' book - no cover",
+    "G21:135750": "contents of a Rex 'Business Management Review / strategic business analysis' book - no cover",
+    "G21:135754": "contents of a Rex 'Business Management Review / strategic business analysis' book - no cover",
+    "G21:140139": "contents of an HR outsourcing / offshoring book - no cover",
+    "G21:140149": "contents of an HR outsourcing / offshoring book - no cover",
+    "G2:140153": "contents of an HR outsourcing / offshoring book - no cover",
+    "G21:140506": "contents of a compensation-administration book - no cover",
+    "G21:140535": "contents of a compensation-administration book - no cover",
+    "R2:142116": "contents of an HR research book (researching HR issues) - no cover",
+    "R22:165909": "contents of an operating-systems book with previous examination papers - no cover",
+    "R22:165956": "contents of an operating-systems book with previous examination papers - no cover",
+    "R22:170020": "contents of an operating-systems book with previous examination papers - no cover",
+    "R22:170908": "page of a statistics book - no cover",
+    "R22:171014": "contents of a statistics book - no cover",
+    "R22:174336": "Thai cookbook (Tuttle) - title page not photographed; stamp about 04246x",
+    "R22:174347": "Thai cookbook (Tuttle) - title page not photographed; stamp about 04246x",
+    "TOP:180236": "contents of a child-development course module (physical, cognitive, social development) - no cover",
+    "TOP:180655": "one contents page of 'Archives in the Digital Age' (running header) - no cover, author or stamp",
+    "TOP:181338": "contents of a Jose Rizal course module (Module 2: The Life of Dr. Jose Rizal) - no cover",
+}

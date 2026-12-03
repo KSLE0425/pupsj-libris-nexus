@@ -3,6 +3,8 @@
 Phase 2 preparation (READ-ONLY - nothing is written to the database).
 
   venv\\Scripts\\python tools\\photo_import\\prepare_import.py
+  venv\\Scripts\\python tools\\photo_import\\prepare_import.py --out storage/app/photo-import/batch-3-23-3036 ^
+      --groups book_groups_3_23_3036 --no-lists        (a later batch: its own folder and transcription)
 
 Merges
   review/lists_consolidated.csv + review/lists_needs_check.csv   (the 16 list pages, Phase 1b)
@@ -22,7 +24,9 @@ Research = 2 copies.
 """
 from __future__ import annotations
 
+import argparse
 import csv
+import importlib
 import re
 import sys
 from collections import Counter, defaultdict
@@ -30,11 +34,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from book_groups import FOLDERS, GROUPS, SKIPPED  # noqa: E402
 
 APP_ROOT = HERE.parent.parent
+# Set by main() from --out / --groups (defaults: the 02-12-2026 batch).
 OUT = APP_ROOT / "storage" / "app" / "photo-import"
 DEST = OUT / "import"
+FOLDERS: dict = {}
+GROUPS: list = []
+SKIPPED: dict = {}
 
 REX = "Rex Book Store, Inc."
 WILEY = "John Wiley & Sons"
@@ -90,9 +97,13 @@ def resolve_photos(manifest_by_batch, group):
 
     def sort_key(row):
         # IMG_0180 -> "IMG_0180"; IMG_20261202_135519_922 -> "135519" (time of day), so ranges compare by name
+        # ("Copy of IMG_..." and "_storage_emulated_0_DCIM_Camera_IMG_..." carry the same stamp)
         stem = Path(row["rel"]).stem
-        m = re.match(r"IMG_\d{8}_(\d{6})", stem)
-        return m.group(1) if m else stem[:8]
+        m = re.search(r"IMG_\d{8}_(\d{6})", stem)
+        if m:
+            return m.group(1)
+        m = re.search(r"IMG_\d{4}", stem)
+        return m.group(0) if m else stem[:8]
 
     spec = group["photos"]
     if isinstance(spec, tuple):
@@ -112,6 +123,16 @@ def resolve_photos(manifest_by_batch, group):
 
 
 def main() -> int:
+    global OUT, DEST, FOLDERS, GROUPS, SKIPPED
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", type=Path, default=OUT, help="phase1 output folder of the batch (manifest.csv, images/)")
+    ap.add_argument("--groups", default="book_groups", help="transcription module in tools/photo_import")
+    ap.add_argument("--no-lists", action="store_true", help="the batch has no printed acquisition lists")
+    args = ap.parse_args()
+    OUT, DEST = args.out.resolve(), args.out.resolve() / "import"
+    mod = importlib.import_module(args.groups)
+    FOLDERS, GROUPS, SKIPPED = mod.FOLDERS, mod.GROUPS, mod.SKIPPED
+
     manifest = list(csv.DictReader(open(OUT / "manifest.csv", encoding="utf-8-sig")))
     by_batch = defaultdict(list)
     for r in manifest:
@@ -120,10 +141,11 @@ def main() -> int:
     for rows in by_batch.values():
         rows.sort(key=lambda r: Path(r["rel"]).name)
 
-    lists = list(csv.DictReader(open(OUT / "review" / "lists_consolidated.csv", encoding="utf-8-sig")))
-    list_checks = defaultdict(list)
-    for r in csv.DictReader(open(OUT / "review" / "lists_needs_check.csv", encoding="utf-8-sig")):
-        list_checks[int(r["#"])].append(r["check"])
+    lists, list_checks = [], defaultdict(list)
+    if not args.no_lists:
+        lists = list(csv.DictReader(open(OUT / "review" / "lists_consolidated.csv", encoding="utf-8-sig")))
+        for r in csv.DictReader(open(OUT / "review" / "lists_needs_check.csv", encoding="utf-8-sig")):
+            list_checks[int(r["#"])].append(r["check"])
 
     titles: dict[str, dict] = {}
     copies: list[dict] = []
@@ -265,8 +287,12 @@ def main() -> int:
         contents = [r for r in best if r["type"] == "toc"][:8]
         t["cover_file"] = image_file(cover) if cover else ""
         t["contents_files"] = " ".join(f for f in (image_file(r) for r in contents) if f)
-        shelves = Counter(r["shelf"] for rows in groups for r in rows if r.get("shelf"))
-        t["shelf_location"] = f"New Acquisitions, {shelves.most_common(1)[0][0]}" if shelves else ""
+        shelves = Counter((r["category"], r["shelf"]) for rows in groups for r in rows if r.get("shelf"))
+        if shelves:
+            (cat, shelf), _ = shelves.most_common(1)[0]
+            t["shelf_location"] = f"New Acquisitions, {shelf}" if cat == "new_acquisitions" else shelf
+        else:
+            t["shelf_location"] = ""
         if t["isbn"] and not isbn_ok(t["isbn"]):
             check(t["key"], t["title"], f"ISBN {t['isbn']} fails its check digit - re-read from the book")
         t["collection"] = "Filipiniana" if (t["fil_author"] or t["ph_published"] or t["ph_subject"]) else "Circulation"

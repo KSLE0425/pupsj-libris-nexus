@@ -563,9 +563,9 @@ def existing_books(app_root: Path, mysql: str) -> list[dict]:
     sql = ("SELECT id, title, author, loc_number, accession_number, isbn, barcode, collection "
            "FROM books WHERE deleted_at IS NULL")
     proc = subprocess.run(
-        [mysql, "--batch", "--raw", "-h", env.get("DB_HOST", "127.0.0.1"), "-P", env.get("DB_PORT", "3306"),
+        [mysql, "--batch", "--raw", "--default-character-set=utf8mb4", "-h", env.get("DB_HOST", "127.0.0.1"), "-P", env.get("DB_PORT", "3306"),
          "-u", env.get("DB_USERNAME", "root"), env.get("DB_DATABASE", "library_db"), "-e", sql],
-        capture_output=True, text=True, encoding="utf-8", check=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         env={**os.environ, "MYSQL_PWD": env.get("DB_PASSWORD", "")},
     )
     rows = list(csv.DictReader(proc.stdout.splitlines(), delimiter="\t"))

@@ -37,6 +37,7 @@ class ImportPhotoCatalog extends Command
 {
     protected $signature = 'import:photo-catalog
         {--dir= : Folder with titles.csv and copies.csv (default: storage/app/photo-import/import)}
+        {--image-root= : Folder the cover/contents paths are relative to (default: the parent of --dir)}
         {--dry-run : Validate and count everything, but save nothing}';
 
     protected $description = 'Import the photographed book catalog (titles, physical copies, cover and contents images)';
@@ -67,7 +68,8 @@ class ImportPhotoCatalog extends Command
 
         $titles = $this->readCsv("{$dir}/titles.csv");
         $copies = collect($this->readCsv("{$dir}/copies.csv"))->groupBy('title_key');
-        $imageRoot = dirname($dir); // image paths in titles.csv are relative to storage/app/photo-import
+        // image paths in titles.csv are relative to the batch folder (storage/app/photo-import[/batch-...])
+        $imageRoot = rtrim($this->option('image-root') ?: dirname($dir), '/\\');
 
         $this->info(($dryRun ? '[dry run] ' : '') . count($titles) . ' titles, ' . $copies->flatten(1)->count() . ' copies to process.');
         $bar = $this->output->createProgressBar(count($titles));
@@ -146,6 +148,11 @@ class ImportPhotoCatalog extends Command
 
     private function findExisting(array $row, array $accessions): ?Book
     {
+        // Decided by tools/photo_import/dedupe_batch.py (title + author / call number), reviewed before import.
+        if (($id = $this->clean($row['existing_book_id'] ?? null)) !== null) {
+            return Book::findOrFail((int) $id);
+        }
+
         if ($accessions) {
             $copy = BookCopy::whereIn('accession_number', $accessions)->first();
             if ($copy) {
@@ -203,7 +210,7 @@ class ImportPhotoCatalog extends Command
 
         foreach ($copyRows as $c) {
             $acc = $this->clean($c['accession_number']);
-            if ($acc !== null && in_array($acc, $known, true)) {
+            if ($acc !== null && (in_array($acc, $known, true) || $this->accessionTaken($acc, $book->id))) {
                 continue;
             }
             if ($acc === null) {
@@ -298,6 +305,13 @@ class ImportPhotoCatalog extends Command
         foreach ($this->writtenFiles as $path) {
             Storage::disk('public')->delete($path);
         }
+    }
+
+    /** The accession number is already recorded on another book or copy (book_copies.accession_number is unique). */
+    private function accessionTaken(string $acc, int $bookId): bool
+    {
+        return BookCopy::where('accession_number', $acc)->exists()
+            || Book::withTrashed()->where('accession_number', $acc)->where('id', '!=', $bookId)->exists();
     }
 
     private function collectionType(?string $name): ?CollectionType
