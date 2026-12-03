@@ -1,7 +1,8 @@
 @extends('layouts.admin')
 
 @section('content')
-<div class="audit-page">
+{{-- hx-history="false": HTMX must not keep a localStorage copy of audit data; Back reloads from the server. --}}
+<div class="audit-page" hx-history="false">
 
     {{-- Page Header --}}
     <div class="audit-page-header">
@@ -64,7 +65,7 @@
             <button type="button" class="tab-btn active" id="tab-btn-activity" onclick="switchAuditTab('activity', this)">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                 <span>System Activity Logs</span>
-                <span class="tab-count-badge">{{ $logs->total() }}</span>
+                <span class="tab-count-badge" id="activityCountBadge">{{ $logs->total() }}</span>
             </button>
             <button type="button" class="tab-btn" id="tab-btn-damage" onclick="switchAuditTab('damage', this)">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -86,19 +87,23 @@
         {{-- PANEL 1: SYSTEM ACTIVITY LOGS --}}
         <div id="panel-activity" class="audit-panel">
             {{-- Filter Form --}}
-            <form method="GET" action="{{ route('admin.audit-logs.index') }}" class="audit-filter-form" id="auditFilterForm">
+            <form method="GET" action="{{ route('admin.audit-logs.index') }}" class="audit-filter-form" id="auditFilterForm"
+                  hx-get="{{ route('admin.audit-logs.index') }}" hx-target="#auditResults" hx-select="#auditResults"
+                  hx-swap="outerHTML show:none" hx-push-url="true" hx-sync="this:replace"
+                  hx-trigger="submit, change from:.audit-filter, input changed delay:400ms from:#auditSearch"
+                  hx-indicator="#htmxProgressBar">
                 
                 {{-- Date Presets Chips --}}
                 <div class="filter-row-presets">
                     <span class="filter-label-inline">Date Range:</span>
                     <div class="preset-chips">
-                        <button type="button" class="chip {{ $preset === 'all' ? 'active' : '' }}" onclick="setDatePreset('all')">All Time</button>
-                        <button type="button" class="chip {{ $preset === 'today' ? 'active' : '' }}" onclick="setDatePreset('today')">Today</button>
-                        <button type="button" class="chip {{ $preset === 'yesterday' ? 'active' : '' }}" onclick="setDatePreset('yesterday')">Yesterday</button>
-                        <button type="button" class="chip {{ $preset === 'this_week' ? 'active' : '' }}" onclick="setDatePreset('this_week')">This Week</button>
-                        <button type="button" class="chip {{ $preset === 'this_month' ? 'active' : '' }}" onclick="setDatePreset('this_month')">This Month</button>
-                        <button type="button" class="chip {{ $preset === 'last_month' ? 'active' : '' }}" onclick="setDatePreset('last_month')">Last Month</button>
-                        <button type="button" class="chip {{ $preset === 'custom' ? 'active' : '' }}" onclick="toggleCustomDates()">Custom Range</button>
+                        <button type="button" class="chip {{ $preset === 'all' ? 'active' : '' }}" onclick="setDatePreset('all', this)">All Time</button>
+                        <button type="button" class="chip {{ $preset === 'today' ? 'active' : '' }}" onclick="setDatePreset('today', this)">Today</button>
+                        <button type="button" class="chip {{ $preset === 'yesterday' ? 'active' : '' }}" onclick="setDatePreset('yesterday', this)">Yesterday</button>
+                        <button type="button" class="chip {{ $preset === 'this_week' ? 'active' : '' }}" onclick="setDatePreset('this_week', this)">This Week</button>
+                        <button type="button" class="chip {{ $preset === 'this_month' ? 'active' : '' }}" onclick="setDatePreset('this_month', this)">This Month</button>
+                        <button type="button" class="chip {{ $preset === 'last_month' ? 'active' : '' }}" onclick="setDatePreset('last_month', this)">Last Month</button>
+                        <button type="button" class="chip {{ $preset === 'custom' ? 'active' : '' }}" onclick="toggleCustomDates(this)">Custom Range</button>
                     </div>
                     <input type="hidden" name="date_preset" id="date_preset_input" value="{{ $preset }}">
                 </div>
@@ -120,7 +125,7 @@
                 <div class="filter-controls-grid">
                     <div class="select-group">
                         <label>Module</label>
-                        <select name="module" onchange="this.form.submit()" class="filter-select">
+                        <select name="module" class="filter-select audit-filter">
                             <option value="all" {{ $module === 'all' ? 'selected' : '' }}>All Modules</option>
                             <option value="users" {{ $module === 'users' ? 'selected' : '' }}>Users Management</option>
                             <option value="books" {{ $module === 'books' ? 'selected' : '' }}>Books Management</option>
@@ -136,7 +141,7 @@
 
                     <div class="select-group">
                         <label>Action</label>
-                        <select name="action" onchange="this.form.submit()" class="filter-select">
+                        <select name="action" class="filter-select audit-filter">
                             <option value="all" {{ $action === 'all' ? 'selected' : '' }}>All Actions ({{ $allActions->count() }})</option>
                             @foreach($allActions as $act)
                             <option value="{{ $act }}" {{ $action === $act ? 'selected' : '' }}>
@@ -148,7 +153,7 @@
 
                     <div class="select-group">
                         <label>Performer</label>
-                        <select name="performer_type" onchange="this.form.submit()" class="filter-select">
+                        <select name="performer_type" class="filter-select audit-filter">
                             <option value="all" {{ $performerType === 'all' ? 'selected' : '' }}>All Performers</option>
                             <option value="admin" {{ $performerType === 'admin' ? 'selected' : '' }}>Admin / Staff</option>
                             <option value="student" {{ $performerType === 'student' ? 'selected' : '' }}>Students</option>
@@ -159,7 +164,7 @@
 
                     <div class="select-group">
                         <label>Sort By</label>
-                        <select name="sort" onchange="this.form.submit()" class="filter-select">
+                        <select name="sort" class="filter-select audit-filter">
                             <option value="newest" {{ $sort === 'newest' ? 'selected' : '' }}>Newest First</option>
                             <option value="oldest" {{ $sort === 'oldest' ? 'selected' : '' }}>Oldest First</option>
                         </select>
@@ -169,135 +174,15 @@
                         <label>Search Query</label>
                         <div class="search-input-box">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                            <input type="text" name="search" value="{{ $search }}" placeholder="Search action, patron, book, admin, or remarks..." autocomplete="off">
-                            @if(!empty($search) || $module !== 'all' || $action !== 'all' || $preset !== 'all' || $performerType !== 'all')
-                                <a href="{{ route('admin.audit-logs.index') }}" class="btn-clear-filter" title="Reset all filters">Reset</a>
-                            @endif
+                            <input type="search" id="auditSearch" name="search" value="{{ $search }}" placeholder="Search action, patron, book, admin, or remarks..." autocomplete="off" aria-label="Search audit logs">
+                            <button type="button" id="auditResetBtn" class="btn-clear-filter" title="Reset all filters" onclick="resetAuditFilters()"
+                                @if(empty($search) && $module === 'all' && $action === 'all' && $preset === 'all' && $performerType === 'all' && empty($dateFrom) && empty($dateTo)) hidden @endif>Reset</button>
                         </div>
                     </div>
                 </div>
             </form>
 
-            {{-- Table --}}
-            <div class="table-responsive">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th style="width:140px;">Timestamp</th>
-                            <th>Action</th>
-                            <th>Module</th>
-                            <th>Performed By</th>
-                            <th>Affected User / Book</th>
-                            <th>Description &amp; Remarks</th>
-                            <th style="width:130px;" class="col-center">Audit Details</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @forelse($logs as $log)
-                        @php
-                            $meta = $log->metadata ?? [];
-                            $actionBadge = 'badge-blue';
-                            if (str_contains($log->action, 'banned') || str_contains($log->action, 'delete') || str_contains($log->action, 'failed') || str_contains($log->action, 'rejected')) {
-                                $actionBadge = 'badge-red';
-                            } elseif (str_contains($log->action, 'created') || str_contains($log->action, 'paid') || str_contains($log->action, 'resolved') || str_contains($log->action, 'unban') || str_contains($log->action, 'approved') || str_contains($log->action, 'restored')) {
-                                $actionBadge = 'badge-green';
-                            } elseif (str_contains($log->action, 'warning') || str_contains($log->action, 'overdue') || str_contains($log->action, 'fine') || str_contains($log->action, 'archive') || str_contains($log->action, 'suspend')) {
-                                $actionBadge = 'badge-amber';
-                            }
-
-                            $modBadge = 'badge-gray';
-                            if ($log->module === 'users') $modBadge = 'badge-blue';
-                            elseif ($log->module === 'books') $modBadge = 'badge-amber';
-                            elseif ($log->module === 'circulation' || $log->module === 'kiosk') $modBadge = 'badge-green';
-                            elseif ($log->module === 'auth') $modBadge = 'badge-purple';
-                            elseif ($log->module === 'operations') $modBadge = 'badge-red';
-
-                            $affectedUser = $meta['affected_user'] ?? $meta['patron'] ?? null;
-                            $affectedBook = $meta['affected_book'] ?? $meta['book_title'] ?? null;
-                            $remarks = $meta['remarks'] ?? $meta['reason'] ?? $meta['notes'] ?? null;
-                            $before = $meta['before'] ?? null;
-                            $after = $meta['after'] ?? null;
-                        @endphp
-                        <tr>
-                            <td class="text-muted-sm" style="white-space:nowrap;">
-                                <div style="font-weight:600;color:#1e293b;">{{ $log->created_at?->format('M d, Y') ?? '—' }}</div>
-                                <div style="font-size:0.75rem;color:#64748b;">{{ $log->created_at?->format('h:i:s A') ?? '' }}</div>
-                            </td>
-                            <td>
-                                <span class="badge {{ $actionBadge }}" style="font-weight:700;font-size:0.75rem;">
-                                    {{ $log->action_label }}
-                                </span>
-                            </td>
-                            <td>
-                                <span class="badge {{ $modBadge }}" style="font-size:0.72rem;">
-                                    {{ $log->module_label }}
-                                </span>
-                            </td>
-                            <td>
-                                <strong style="color:#111827;font-size:0.875rem;">{{ $log->performer_name }}</strong>
-                                <div style="font-size:0.72rem;color:#6b7280;font-weight:600;text-transform:uppercase;">{{ ucfirst($log->performed_by_type ?? 'Admin') }}</div>
-                            </td>
-                            <td>
-                                @if($affectedUser)
-                                    <div style="font-weight:600;color:#1e293b;font-size:0.85rem;">{{ $affectedUser }}</div>
-                                @endif
-                                @if($affectedBook)
-                                    <div style="font-size:0.78rem;color:#475569;font-style:italic;">📖 {{ $affectedBook }}</div>
-                                @endif
-                                @if(!$affectedUser && !$affectedBook)
-                                    <span class="text-muted-sm">—</span>
-                                @endif
-                            </td>
-                            <td style="max-width:320px;white-space:normal;">
-                                <div style="font-size:0.84rem;color:#334155;line-height:1.4;">{{ $log->description }}</div>
-                                @if($remarks && !str_contains($log->description, $remarks))
-                                    <div style="margin-top:4px;font-size:0.76rem;color:#475569;background:#f1f5f9;padding:2px 8px;border-radius:6px;display:inline-block;">
-                                        <strong>Note:</strong> {{ $remarks }}
-                                    </div>
-                                @endif
-                            </td>
-                            <td class="col-center">
-                                <button type="button" class="btn-inspect" onclick="openLogModal({{ json_encode([
-                                    'id' => $log->id,
-                                    'action' => $log->action_label,
-                                    'module' => $log->module_label,
-                                    'performer' => $log->performer_name,
-                                    'performer_type' => ucfirst($log->performed_by_type ?? 'Admin'),
-                                    'timestamp' => $log->created_at?->format('M d, Y h:i:s A'),
-                                    'description' => $log->description,
-                                    'affected_user' => $affectedUser,
-                                    'affected_book' => $affectedBook,
-                                    'remarks' => $remarks,
-                                    'before' => $before,
-                                    'after' => $after,
-                                    'metadata' => $meta
-                                ]) }})">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
-                                    Inspect
-                                </button>
-                            </td>
-                        </tr>
-                        @empty
-                        <tr>
-                            <td colspan="7">
-                                <div class="empty-state-content">
-                                    <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                                    <p style="font-weight:600;font-size:1rem;color:#475569;margin-bottom:4px;">No audit logs match your criteria</p>
-                                    <p style="font-size:0.82rem;color:#94a3b8;margin:0;">Try adjusting your date range, module, or search filters.</p>
-                                </div>
-                            </td>
-                        </tr>
-                        @endforelse
-                    </tbody>
-                </table>
-            </div>
-
-            {{-- Pagination --}}
-            @if($logs->hasPages())
-            <div class="audit-pagination-wrap">
-                {{ $logs->links() }}
-            </div>
-            @endif
+            @include('admin.audit-logs._activity-results')
         </div>
 
         {{-- PANEL 2: DAMAGE REPORTS HISTORY --}}
@@ -638,26 +523,96 @@ function switchAuditTab(tabId, btn) {
     if (btn) btn.classList.add('active');
 }
 
-function setDatePreset(preset) {
+function submitAuditFilters() {
+    const form = document.getElementById('auditFilterForm');
+    if (!form) return;
+    if (form.requestSubmit) form.requestSubmit(); else htmx.trigger(form, 'submit');
+}
+
+function setDatePreset(preset, btn) {
     document.getElementById('date_preset_input').value = preset;
     document.querySelectorAll('.preset-chips .chip').forEach(c => c.classList.remove('active'));
-    
+    if (btn) btn.classList.add('active');
+
     if (preset === 'custom') {
         document.getElementById('custom-dates-wrap').style.display = 'flex';
     } else {
+        // A preset replaces any custom range (otherwise the old dates would still apply).
+        document.querySelectorAll('#custom-dates-wrap input[type="date"]').forEach(i => i.value = '');
         document.getElementById('custom-dates-wrap').style.display = 'none';
-        document.getElementById('auditFilterForm').submit();
+        submitAuditFilters();
     }
 }
 
-function toggleCustomDates() {
+function toggleCustomDates(btn) {
     const wrap = document.getElementById('custom-dates-wrap');
     const showing = wrap.style.display !== 'none';
     wrap.style.display = showing ? 'none' : 'flex';
     if (!showing) {
         document.getElementById('date_preset_input').value = 'custom';
         document.querySelectorAll('.preset-chips .chip').forEach(c => c.classList.remove('active'));
+        if (btn) btn.classList.add('active');
     }
+}
+
+function resetAuditFilters() {
+    const form = document.getElementById('auditFilterForm');
+    if (!form) return;
+    form.querySelectorAll('select').forEach(s => s.selectedIndex = 0);
+    form.querySelectorAll('input[type="search"], input[type="date"]').forEach(i => i.value = '');
+    document.getElementById('date_preset_input').value = 'all';
+    document.getElementById('custom-dates-wrap').style.display = 'none';
+    document.querySelectorAll('.preset-chips .chip').forEach((c, i) => c.classList.toggle('active', i === 0));
+    submitAuditFilters();
+}
+
+// Shows Reset only while some filter is narrowing the list.
+function updateAuditResetButton() {
+    const form = document.getElementById('auditFilterForm');
+    const btn = document.getElementById('auditResetBtn');
+    if (!form || !btn) return;
+    const v = name => (form.elements[name] ? form.elements[name].value : '');
+    const active = v('search').trim() !== '' || v('date_from') !== '' || v('date_to') !== ''
+        || ['module', 'action', 'performer_type'].some(n => v(n) !== 'all' && v(n) !== '')
+        || (v('date_preset') !== 'all' && v('date_preset') !== '');
+    btn.hidden = !active;
+}
+
+// After HTMX swaps the results: follow the filtered total, and on a page change bring
+// the table's top into view (instantly, and only if it scrolled above the window).
+if (!window.__auditLogsHtmxListeners) {
+    window.__auditLogsHtmxListeners = true;
+
+    // Keep the URL readable: leave out empty filters and the "all"/"newest" defaults.
+    const AUDIT_FILTER_DEFAULTS = { date_preset: 'all', module: 'all', action: 'all', performer_type: 'all', sort: 'newest' };
+    document.addEventListener('htmx:configRequest', function (evt) {
+        const elt = evt.detail && evt.detail.elt;
+        if (!elt || elt.id !== 'auditFilterForm') return;
+        const params = evt.detail.parameters;
+        Object.keys(params).forEach(key => {
+            if (params[key] === '' || AUDIT_FILTER_DEFAULTS[key] === params[key]) delete params[key];
+        });
+    });
+    document.addEventListener('htmx:afterSwap', function (evt) {
+        const target = evt.detail && evt.detail.target;
+        if (!target || target.id !== 'auditResults') return;
+        const results = document.getElementById('auditResults');
+        const badge = document.getElementById('activityCountBadge');
+        if (results && badge) badge.textContent = results.dataset.total || '0';
+        if (typeof updateAuditResetButton === 'function') updateAuditResetButton();
+
+        if (results && window.__auditPaged) {
+            window.__auditPaged = false;
+            const top = results.getBoundingClientRect().top;
+            if (top < 0) window.scrollTo({ top: window.scrollY + top - 80, behavior: 'instant' });
+        }
+    });
+
+    // HTMX reports a boosted link's request as coming from a container, so note
+    // pagination clicks here to know the swap was a page change.
+    document.addEventListener('click', function (evt) {
+        if (evt.target.closest && evt.target.closest('#auditResults .results-pagination a')) window.__auditPaged = true;
+    }, true);
 }
 
 function openLogModal(log) {

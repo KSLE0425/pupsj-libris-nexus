@@ -145,11 +145,24 @@
                     <h2 class="results-title">All Books</h2>
                     <span class="results-count" id="resultCount">{{ $books->total() }} books</span>
                 </div>
-                <button type="button" class="mobile-filter-toggle" id="mobileFilterToggle">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-                    Filters
-                    <span class="filter-count" id="filterCount" hidden>0</span>
-                </button>
+                <div class="results-actions">
+                    <label class="sort-control" for="sortSelect">
+                        <span class="sort-label">Sort</span>
+                        <select id="sortSelect" class="sort-select">
+                            <option value="title">Title A–Z</option>
+                            <option value="title-desc">Title Z–A</option>
+                            <option value="author">Author A–Z</option>
+                            <option value="year-desc">Newest year</option>
+                            <option value="year-asc">Oldest year</option>
+                            <option value="recent">Recently added</option>
+                        </select>
+                    </label>
+                    <button type="button" class="mobile-filter-toggle" id="mobileFilterToggle">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                        Filters
+                        <span class="filter-count" id="filterCount" hidden>0</span>
+                    </button>
+                </div>
             </div>
 
             <div class="books-grid" id="booksGrid"></div>
@@ -237,6 +250,24 @@ let currentSubject = '';
 let currentPublisher = '';
 let searchTerm = '';
 
+// ── Sorting (?sort=…; Title A–Z when absent) ──
+const sortSelect = document.getElementById('sortSelect');
+// Leading punctuation is ignored when filing, so "[Course module…]" sorts under C.
+const filingForm = s => (s || '').replace(/^[^\p{L}\p{N}]+/u, '');
+const byText = (a, b) => filingForm(a).localeCompare(filingForm(b), undefined, { sensitivity: 'base', numeric: true });
+const byTitle = (a, b) => byText(a.title, b.title);
+const yearOf = b => parseInt(b.publication_year, 10) || null;
+const SORTS = {
+    'title':      byTitle,
+    'title-desc': (a, b) => byTitle(b, a),
+    'author':     (a, b) => byText(a.author, b.author) || byTitle(a, b),
+    // books without a year go last either way
+    'year-desc':  (a, b) => (yearOf(b) ?? -Infinity) - (yearOf(a) ?? -Infinity) || byTitle(a, b),
+    'year-asc':   (a, b) => (yearOf(a) ?? Infinity) - (yearOf(b) ?? Infinity) || byTitle(a, b),
+    'recent':     (a, b) => b.id - a.id,
+};
+let currentSort = 'title';
+
 function applyFilters(resetPage = true) {
     filteredBooks = allBooks.filter(book => {
         // Collection — Circulation also includes "Library of Congress" books
@@ -264,6 +295,7 @@ function applyFilters(resetPage = true) {
         }
         return true;
     });
+    filteredBooks.sort(SORTS[currentSort] || SORTS.title);
 
     classificationSection.hidden = !currentCollectionHasLoc;
     if (!currentCollectionHasLoc) { currentLoc = ''; if (locSelect) locSelect.value = ''; }
@@ -282,7 +314,10 @@ function applyFilters(resetPage = true) {
     searchClearBtn.hidden = !liveSearch.value;
 
     if (resetPage) currentPage = 1;
+    // Sorting or filtering redraws the grid in place: keep the visitor where they are.
+    const y = window.scrollY;
     renderBooks();
+    if (window.scrollY !== y) window.scrollTo({ top: y, behavior: "instant" });
     updateURL();
 }
 
@@ -345,15 +380,41 @@ function renderBooks() {
     paginationContainer.innerHTML = pagHtml;
     paginationContainer.querySelectorAll('.page-link').forEach(btn => {
         btn.addEventListener('click', function() {
-            currentPage = parseInt(this.dataset.page);
+            currentPage = parseInt(this.dataset.page, 10);
+            updateURL(true); // a new history entry, so Back returns to the previous page
             renderBooks();
-            updateURL();
-            document.querySelector('.catalog-main').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            bringResultsIntoView();
         });
     });
 }
 
-function updateURL() {
+// After a page change, show the top of the results: instantly, and only when it
+// has scrolled out of view (behind the sticky nav or above the window).
+function bringResultsIntoView() {
+    const main = document.querySelector('.catalog-main');
+    if (!main) return;
+    const navOffset = parseInt(getComputedStyle(main).scrollMarginTop, 10) || 0;
+    if (main.getBoundingClientRect().top < navOffset) {
+        main.scrollIntoView({ behavior: 'instant', block: 'start' });
+    }
+}
+
+// push = true starts a new history entry (page changes); otherwise the current
+// entry is updated in place (filters, sort, search). Each entry's state remembers
+// its scroll position so Back/Forward land where the visitor was.
+function updateURL(push = false) {
+    const query = buildQuery();
+    const url = window.location.pathname + query;
+    if (push && query !== window.location.search) {
+        history.replaceState({ catalog: true, y: Math.round(window.scrollY) }, '', window.location.href);
+        history.pushState({ catalog: true, y: 0 }, '', url);
+    } else {
+        history.replaceState(Object.assign({}, history.state, { catalog: true }), '', url);
+    }
+    storeSet(STATE_KEY, query);
+}
+
+function buildQuery() {
     const params = new URLSearchParams();
     if (searchTerm) params.set('search', searchTerm);
     if (currentCollection) params.set('collection', currentCollection);
@@ -365,10 +426,9 @@ function updateURL() {
     if (currentYear) params.set('year', currentYear);
     if (currentSubject) params.set('subject', currentSubject);
     if (currentPublisher) params.set('publisher', currentPublisher);
+    if (currentSort !== 'title') params.set('sort', currentSort);
     if (currentPage > 1) params.set('page', currentPage);
-    const query = params.toString() ? '?' + params.toString() : '';
-    history.replaceState(null, '', window.location.pathname + query);
-    storeSet(STATE_KEY, query);
+    return params.toString() ? '?' + params.toString() : '';
 }
 
 function readInitialParams() {
@@ -384,9 +444,14 @@ function readInitialParams() {
     currentSubject = params.get('subject') || '';
     currentPublisher = params.get('publisher') || '';
     currentPage = parseInt(params.get('page'), 10) || 1;
+    currentSort = SORTS[params.get('sort')] ? params.get('sort') : 'title';
 
     liveSearch.value = searchTerm;
     newAcqToggle.checked = currentNewAcq;
+    sortSelect.value = currentSort;
+    // Re-run on Back/Forward too, so start from "no collection" before matching a chip.
+    currentCollectionHasLoc = false;
+    currentCollectionHasResearch = false;
     collectionChips.forEach(b => {
         const match = b.dataset.collection === currentCollection;
         b.classList.toggle('active', match);
@@ -423,7 +488,7 @@ function restoreScrollAfterReturn() {
     try {
         const saved = JSON.parse(storeGet(SCROLL_KEY) || 'null');
         if (saved && saved.query === window.location.search) {
-            requestAnimationFrame(() => window.scrollTo(0, saved.y));
+            requestAnimationFrame(() => window.scrollTo({ top: saved.y, behavior: "instant" }));
         }
     } catch (e) {}
 }
@@ -468,6 +533,16 @@ authorSelect.addEventListener('change', () => { currentAuthor = authorSelect.val
 yearSelect.addEventListener('change', () => { currentYear = yearSelect.value; applyFilters(); });
 subjectSelect.addEventListener('change', () => { currentSubject = subjectSelect.value; applyFilters(); });
 publisherSelect.addEventListener('change', () => { currentPublisher = publisherSelect.value; applyFilters(); });
+sortSelect.addEventListener('change', () => { currentSort = sortSelect.value; applyFilters(); });
+
+// Back/Forward between catalog pages: redraw from the URL, then return to that
+// entry's scroll position (saved by updateURL before each page change).
+window.addEventListener('popstate', (e) => {
+    if (!e.state || !e.state.catalog) return;
+    readInitialParams();
+    const y = e.state.y || 0;
+    requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "instant" }));
+});
 
 clearBtn.addEventListener('click', () => {
     liveSearch.value = ''; searchTerm = '';
@@ -663,6 +738,24 @@ restoreScrollAfterReturn();
 .results-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .results-title { font-family: var(--font-serif); font-size: 1.5rem; font-weight: 800; color: var(--pup-maroon); margin: 0; }
 .results-count { font-size: 0.8rem; color: var(--text-light); font-weight: 600; }
+.results-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.sort-control { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+.sort-label { font-size: 0.78rem; font-weight: 700; color: var(--text-light); text-transform: uppercase; letter-spacing: 0.04em; }
+.sort-select {
+    min-height: 40px;
+    padding: 8px 34px 8px 12px;
+    border: 1.5px solid #e5e7eb;
+    border-radius: 10px;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23800000' stroke-width='3'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center;
+    -webkit-appearance: none;
+    appearance: none;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--pup-maroon);
+    cursor: pointer;
+}
+.sort-select:focus-visible { outline: 3px solid rgba(255,199,44,0.6); outline-offset: 1px; border-color: var(--pup-maroon); }
 .mobile-filter-toggle {
     display: none;
     align-items: center;
@@ -886,7 +979,9 @@ restoreScrollAfterReturn();
     .book-author { font-size: 0.72rem; }
     .book-meta .book-pub { display: none; }
     .coll-tag { display: none; }
-    .results-title { font-size: 1.2rem; }
+    .results-title { font-size: 1.2rem; white-space: nowrap; }
+    .sort-label { display: none; } /* the select's own text says what it does */
+    .sort-select { min-height: 44px; }
 }
 @media (max-width: 340px) {
     .books-grid { grid-template-columns: 1fr; }

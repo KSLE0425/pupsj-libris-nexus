@@ -88,6 +88,15 @@ class AuditLogController extends Controller
 
         $logs = $query->paginate(30)->withQueryString();
 
+        // HTMX filter, sort or page change: only the results table is swapped, so
+        // skip the history tabs and stats below. A Back-button history restore
+        // (HX-History-Restore-Request) still gets the full page.
+        if ($request->header('HX-Request')
+            && $request->header('HX-Target') === 'auditResults'
+            && !$request->header('HX-History-Restore-Request')) {
+            return view('admin.audit-logs._activity-results', compact('logs'));
+        }
+
         // Distinct action types for filter dropdown
         $allActions = ActivityLog::select('action')->distinct()->orderBy('action')->pluck('action');
 

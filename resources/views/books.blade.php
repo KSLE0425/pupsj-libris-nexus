@@ -1112,6 +1112,18 @@ window.initCopiesPage = function () {};
 if (!window.__booksPageHtmxListeners) {
     window.__booksPageHtmxListeners = true;
 
+    // Keep the URL readable: leave out empty filters and default values, so the
+    // address bar (and a bookmark) only carries what is actually set.
+    var BOOKS_FILTER_DEFAULTS = { sort: 'title', copies_sort: 'most-copies', tab: 'catalog' };
+    document.addEventListener('htmx:configRequest', function (evt) {
+        var elt = evt.detail && evt.detail.elt;
+        if (!elt || (elt.id !== 'catalogFilterForm' && elt.id !== 'copiesFilterForm')) return;
+        var params = evt.detail.parameters;
+        Object.keys(params).forEach(function (key) {
+            if (params[key] === '' || BOOKS_FILTER_DEFAULTS[key] === params[key]) delete params[key];
+        });
+    });
+
     // A changed filter starts a new selection: the old one may include books no longer shown.
     document.addEventListener('htmx:beforeRequest', function (evt) {
         var elt = evt.detail && evt.detail.elt;
@@ -1121,13 +1133,24 @@ if (!window.__booksPageHtmxListeners) {
         }
     });
 
+    // Remember which table a pagination link was clicked in (HTMX reports a boosted
+    // link's request as coming from a container, not the link itself).
+    var pagedResultsId = null;
+    document.addEventListener('click', function (evt) {
+        var link = evt.target.closest && evt.target.closest('.results-pagination a');
+        var results = link && link.closest('#catalogResults, #copiesResults');
+        if (results) pagedResultsId = results.id;
+    }, true);
+
     document.addEventListener('htmx:afterSwap', function (evt) {
         var target = evt.detail && evt.detail.target;
         if (!target || (target.id !== 'catalogResults' && target.id !== 'copiesResults')) return;
         var results = document.getElementById(target.id); // the freshly swapped-in card
         syncResultsChrome(results);
-        var elt = evt.detail.elt;
-        if (elt && elt.closest && elt.closest('.results-pagination')) bringResultsIntoView(results);
+        if (pagedResultsId === target.id) {
+            pagedResultsId = null;
+            bringResultsIntoView(results);
+        }
     });
 }
 
@@ -1370,7 +1393,8 @@ var parsedGroupedBooks = window.parsedGroupedBooks || [];
 var importExistingCount = 0;
 
 // What each "already in the catalog" choice does, shown under the dropdown and as row badges.
-const DUPLICATE_MODE_TEXT = {
+// (var, not const: HTMX re-runs this script when Back restores the page.)
+var DUPLICATE_MODE_TEXT = {
     add_copies: { badge: 'Existing: +copies', hint: "The row's copies are added to the existing book's count (1 if the row has no count)." },
     skip:       { badge: 'Existing: skipped', hint: 'Rows that match an existing book are ignored. Only new titles are imported.' },
     update:     { badge: 'Existing: update',  hint: "The existing record takes the file's details. Blank cells keep the old value. A copies value is the total owned: copies on loan are subtracted." },
