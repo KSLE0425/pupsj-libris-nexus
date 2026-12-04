@@ -491,6 +491,43 @@
 .copy-pill.borrowed  { background: #EEF2FF; color: #4F46E5; }
 .copy-pill.empty     { background: #FEF2F2; color: #DC2626; }
 
+/* ── Copies tab: a title with several copies is a folder ── */
+.copy-folder-toggle { display:inline-flex; align-items:center; gap:6px; background:none; border:0; padding:2px 0; cursor:pointer; font:inherit; color:inherit; }
+.copy-folder-toggle .chevron { color:var(--text-muted); transition:transform .15s; flex-shrink:0; }
+.copy-folder-toggle[aria-expanded="true"] .chevron { transform:rotate(90deg); color:var(--pup-maroon); }
+.copy-folder-toggle .folder-icon { color:#b45309; flex-shrink:0; }
+.copy-folder-toggle:focus-visible { outline:2px solid var(--pup-maroon); outline-offset:2px; border-radius:4px; }
+.copy-folder-toggle .acc-badge { background:rgba(128,0,0,0.08); color:var(--pup-maroon); padding:4px 8px; border-radius:6px; font-family:monospace; font-weight:700; font-size:0.8rem; border:1px solid rgba(128,0,0,0.18); }
+.copy-folder-toggle .acc-more { font-size:0.72rem; font-weight:700; color:#b45309; }
+.copy-title-row.is-open > td { background:#fffbeb; }
+.copy-folder-row > td { padding:0 !important; background:#fafafa; }
+.copy-folder { padding:12px 16px 16px 40px; border-left:3px solid #b45309; }
+.copy-folder-errors { background:#FEF2F2; color:#991B1B; border-left:3px solid #EF4444; padding:8px 12px; border-radius:6px; margin-bottom:10px; font-size:0.82rem; }
+.copy-list { width:100%; border-collapse:collapse; font-size:0.82rem; background:#fff; border:1px solid #e5e7eb; border-radius:8px; }
+.copy-list th { background:#f3f4f6; color:#374151; text-align:left; padding:7px 10px; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.4px; font-weight:700; }
+.copy-list td { padding:7px 10px; border-top:1px solid #f1f5f9; vertical-align:middle; }
+.copy-list .mono { font-family:monospace; }
+.copy-list .muted, .copy-folder .muted { color:var(--text-muted); }
+.copy-actions { display:flex; gap:6px; justify-content:flex-end; align-items:center; }
+.copy-actions form { margin:0; }
+.copy-status { display:inline-block; padding:2px 8px; border-radius:10px; font-size:0.72rem; font-weight:700; background:#f3f4f6; color:#374151; }
+.copy-status.status-available { background:#ECFDF5; color:#059669; }
+.copy-status.status-on_loan, .copy-status.status-reserved { background:#EEF2FF; color:#4F46E5; }
+.copy-status.status-damaged { background:#FFFBEB; color:#B45309; }
+.copy-status.status-lost, .copy-status.status-condemned, .copy-status.status-withdrawn { background:#FEF2F2; color:#DC2626; }
+.dup-flag { display:inline-block; margin-left:6px; font-family:inherit; font-size:0.68rem; font-weight:700; color:#B45309; background:#FFFBEB; border:1px solid #FDE68A; padding:1px 6px; border-radius:8px; }
+.btn-qr { background:#fff; color:var(--pup-maroon); border:1px solid rgba(128,0,0,0.3); }
+.btn-remove { background:#fff; color:#DC2626; border:1px solid #FECACA; }
+.btn-remove:disabled { opacity:0.45; cursor:not-allowed; }
+.btn-save { background:var(--pup-maroon); color:#fff; border:1px solid var(--pup-maroon); }
+.copy-form { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; }
+.copy-form label { display:flex; flex-direction:column; gap:3px; font-size:0.72rem; font-weight:700; color:#374151; }
+.copy-form input, .copy-form select { padding:6px 8px; border:1px solid #d1d5db; border-radius:6px; font-size:0.82rem; min-width:140px; font-family:inherit; }
+.copy-form input:focus, .copy-form select:focus { outline:none; border-color:var(--pup-maroon); box-shadow:0 0 0 2px rgba(128,0,0,0.12); }
+.copy-form-buttons { display:flex; gap:6px; }
+.copy-add-form { margin-top:12px; padding:10px 12px; background:#fff; border:1px dashed #d1d5db; border-radius:8px; }
+.copy-add-title { width:100%; font-size:0.8rem; color:var(--pup-maroon); }
+
 /* ── Responsive ──────────────────────────────────── */
 @media (max-width: 768px) {
     .books-page { padding: 0 0.5rem; }
@@ -896,17 +933,34 @@ function printSelectedBookQrs() {
         alert('Please select at least one available book to print QR codes (condemned books cannot be selected).');
         return;
     }
-    if (items.length > 100 && !confirm('Print ' + items.length + ' QR code labels?')) return;
-    openQrPrintWindow(items.map(function (b) {
-        return {
-            id: b.id,
-            title: b.title || 'Untitled',
-            author: b.author || '',
-            accession: b.accession || '',
-            isbn: b.isbn || '',
-            callno: b.callno || ''
-        };
-    }));
+    // One label per physical copy: each copy has its own QR, accession and call number.
+    fetch(COPY_LABELS_URL + '?book_ids=' + encodeURIComponent(items.map(function (b) { return b.id; }).join(',')), {
+        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin'
+    })
+    .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+    })
+    .then(function (data) {
+        var labels = data.labels || [];
+        if (labels.length === 0) { alert('None of the selected books have printable copies.'); return; }
+        if (labels.length > 100 && !confirm('Print ' + labels.length + ' QR code labels (one per copy)?')) return;
+        openQrPrintWindow(labels);
+    })
+    .catch(function (err) {
+        console.warn('Loading copy labels failed:', err);
+        alert('Could not load the copies for printing. Please try again.');
+    });
+}
+
+// Label for one physical copy (Copies & Inventory tab)
+function printCopyQr(btn) {
+    var d = btn.dataset;
+    openQrPrintWindow([{
+        id: d.bookId, copy_id: d.copyId, title: d.title || 'Untitled', author: d.author || '',
+        accession: d.accession || '', callno: d.callno || '', copy: d.copy || ''
+    }]);
 }
 
 function printSingleBookQr(id, title, author, accession, callno) {
@@ -917,6 +971,15 @@ function printSingleBookQr(id, title, author, accession, callno) {
         accession: accession || '',
         callno: callno || ''
     }]);
+}
+
+var COPY_LABELS_URL = @json(route('admin.books.copy-labels'));
+var BOOK_QR_URL = @json(route('admin.qrcode.book', ['book' => '__ID__']));
+var COPY_QR_URL = @json(route('admin.qrcode.copy', ['copy' => '__ID__']));
+function qrImageUrl(item) {
+    return item.copy_id
+        ? COPY_QR_URL.replace('__ID__', encodeURIComponent(item.copy_id))
+        : BOOK_QR_URL.replace('__ID__', encodeURIComponent(item.id));
 }
 
 function openQrPrintWindow(items) {
@@ -939,10 +1002,10 @@ function generateQrPrintHtml(items) {
             </div>
             <div class="qr-body">
                 <div class="qr-code-box">
-                    <img src="/admin/qrcode/books/${encodeURIComponent(item.id)}" alt="QR Code" class="qr-img">
+                    <img src="${qrImageUrl(item)}" alt="QR Code" class="qr-img">
                 </div>
                 <div class="qr-meta">
-                    <div class="qr-title">${escapeHtml(item.title)}</div>
+                    <div class="qr-title">${escapeHtml(item.title)}${item.copy ? ' <span style="font-weight:600;color:#800000;">(' + escapeHtml(item.copy) + ')</span>' : ''}</div>
                     ${item.author ? `<div class="qr-author">By: ${escapeHtml(item.author)}</div>` : ''}
                     <div class="qr-pill-wrap">
                         ${item.accession ? `<span class="qr-pill">ACC: <strong>${escapeHtml(item.accession)}</strong></span>` : ''}
@@ -1008,7 +1071,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 ${cardsHtml}
 </div>
 <` + `script>
-const bookIds = ${JSON.stringify(items.map(i => i.id))};
+const bookIds = ${JSON.stringify(items.filter(i => !i.copy_id).map(i => i.id))};
+const copyIds = ${JSON.stringify(items.filter(i => i.copy_id).map(i => i.copy_id))};
 const printUrl = '{{ route("admin.books.print-qr") }}';
 const csrfToken = '{{ csrf_token() }}';
 
@@ -1037,25 +1101,33 @@ async function sendEscposPrintJob(btn) {
     labelSpan.innerHTML = '<svg style="animation:spin 1s linear infinite;width:14px;height:14px;display:inline-block;vertical-align:middle;margin-right:6px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"></circle><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"></path></svg> Sending to Printer...';
 
     try {
-        const response = await fetch(printUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'X-CSRF-TOKEN': csrfToken
-            },
-            body: JSON.stringify({ book_ids: bookIds })
-        });
+        // Copy labels and (for titles without copy records) title labels go as separate jobs.
+        const jobs = [];
+        if (copyIds.length) jobs.push({ copy_ids: copyIds });
+        if (bookIds.length) jobs.push({ book_ids: bookIds });
+        const messages = [];
+        for (const job of jobs) {
+            const response = await fetch(printUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken
+                },
+                body: JSON.stringify(job)
+            });
 
-        const data = await response.json();
-        if (!response.ok || !data.success) {
-            throw new Error(data.message || 'Printer command failed');
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                throw new Error(data.message || 'Printer command failed');
+            }
+            messages.push(data.message || 'Successfully sent to thermal printer.');
         }
 
         btn.style.background = '#16a34a';
         btn.style.opacity = '1';
         labelSpan.textContent = '✓ Print Job Sent!';
-        showToast(data.message || 'Successfully sent to thermal printer.', 'success');
+        showToast(messages.join(' '), 'success');
     } catch (err) {
         btn.disabled = false;
         btn.style.background = '#dc2626';
@@ -1170,6 +1242,23 @@ function resetFilterForm(formId) {
 
 function resetBookFilters()   { resetFilterForm('catalogFilterForm'); }
 function resetCopiesFilters() { resetFilterForm('copiesFilterForm'); }
+
+// Copies tab: open/close a title's folder of copies, and a copy's edit form.
+function toggleCopyFolder(btn) {
+    var row = document.getElementById(btn.getAttribute('aria-controls'));
+    if (!row) return;
+    var open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    row.hidden = !open;
+    var titleRow = btn.closest('tr');
+    if (titleRow) titleRow.classList.toggle('is-open', open);
+}
+function toggleCopyEdit(copyId) {
+    var row = document.getElementById('copy-edit-' + copyId);
+    if (!row) return;
+    row.hidden = !row.hidden;
+    if (!row.hidden) { var first = row.querySelector('input:not([type=hidden])'); if (first) first.focus(); }
+}
 
 function openCondemnModal(bookId, bookTitle, actionUrl) {
     document.getElementById('condemnForm').action = actionUrl;

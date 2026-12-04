@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CopyCirculation;
 use App\Models\ActivityLog;
 use App\Models\Book;
 use App\Models\BookUsage;
@@ -70,19 +71,19 @@ class BookUsageController extends Controller
             ], 400);
         }
 
-        // Decrease available copies
-        $book->decrement('copies');
-        if ($book->copies <= 0) {
-            $book->status = 'unavailable';
-            $book->save();
-        }
-
         $usage = BookUsage::create([
             'student_id' => $validated['student_id'],
             'book_id' => $validated['book_id'],
             'time_in' => now(),
             'status' => 'active',
         ]);
+
+        // Put a copy on loan (lowers the available count)
+        $book = CopyCirculation::checkout($usage);
+        if ($book->copies <= 0) {
+            $book->status = 'unavailable';
+            $book->save();
+        }
 
         // If there is a pending reservation for this student/book, mark it completed
         Reservation::where('student_id', $validated['student_id'])
@@ -135,9 +136,7 @@ class BookUsageController extends Controller
             'status' => 'completed',
         ]);
 
-        $book = Book::find($validated['book_id']);
-
-        $book->increment('copies');
+        $book = CopyCirculation::checkin($usage);
 
         if ($book->status == 'unavailable') {
             $book->status = 'available';
@@ -167,8 +166,7 @@ class BookUsageController extends Controller
         ]);
 
         // Return book copy
-        $book = $usage->book;
-        $book->increment('copies');
+        $book = CopyCirculation::checkin($usage);
         if ($book->copies > 0 && $book->status === 'unavailable') {
             $book->status = 'available';
             $book->save();

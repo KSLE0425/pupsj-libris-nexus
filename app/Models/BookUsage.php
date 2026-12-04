@@ -10,6 +10,7 @@ class BookUsage extends Model
         'student_id',
         'librarian_id',
         'book_id',
+        'book_copy_id',
         'time_in',
         'due_date',
         'time_out',
@@ -55,6 +56,12 @@ class BookUsage extends Model
     public function book()
     {
         return $this->belongsTo(Book::class);
+    }
+
+    /** The physical copy on loan (null for loans made before copies were tracked). */
+    public function copy()
+    {
+        return $this->belongsTo(BookCopy::class, 'book_copy_id');
     }
 
     public function damageReports()

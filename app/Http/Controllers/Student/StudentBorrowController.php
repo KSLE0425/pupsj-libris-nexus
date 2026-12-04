@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Student;
 
+use App\Services\CopyCirculation;
 use App\Http\Controllers\Controller;
 use App\Models\Book;
 use App\Models\BookUsage;
@@ -208,8 +209,7 @@ public function showBorrow(Request $request)
 
         BorrowEligibilityService::fulfillReservationForBorrow($book->id, $student->id, null);
 
-        $book->decrement('copies');
-        $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+        $book = CopyCirculation::checkout($usage);
 
         AuditLogger::log('borrow_created', 'Student ' . $student->first_name . ' ' . $student->last_name . ' borrowed "' . $book->title . '"', [
             'usage_id'       => $usage->id,
@@ -285,9 +285,7 @@ public function returnBook(Request $request, AISuggestionService $aiService)
         ]);
     }
 
-    $book = $usage->book;
-    $book->increment('copies');
-    $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+    $book = CopyCirculation::checkin($usage);
 
     AuditLogger::log('borrow_returned', 'Student ' . $student->first_name . ' ' . $student->last_name . ' returned "' . $book->title . '"', [
         'usage_id'       => $usage->id,
@@ -363,7 +361,8 @@ public function returnBook(Request $request, AISuggestionService $aiService)
 }
     public function getBookByBarcode($barcode)
     {
-        $book = Book::where('barcode', $barcode)->first();
+        $book = Book::where('barcode', $barcode)->first()
+            ?? \App\Models\BookCopy::where('barcode', $barcode)->first()?->book;
         if (! $book) {
             return response()->json(['error' => 'Book not found'], 404);
         }

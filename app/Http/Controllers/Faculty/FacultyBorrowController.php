@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers\Faculty;
 
+use App\Services\CopyCirculation;
 use App\Http\Controllers\Controller;
 use App\Models\Book;
 use App\Models\BookUsage;
@@ -177,8 +178,7 @@ public function history(Request $request)
 
         BorrowEligibilityService::fulfillReservationForBorrow($book->id, null, $faculty->id);
 
-        $book->decrement('copies');
-        $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+        $book = CopyCirculation::checkout($usage);
 
         AuditLogger::log('borrow_created', 'Faculty member ' . $faculty->first_name . ' ' . $faculty->last_name . ' borrowed "' . $book->title . '"', [
             'usage_id'       => $usage->id,
@@ -224,9 +224,7 @@ public function history(Request $request)
 
         $message = 'Book returned.';
 
-        $book = $usage->book;
-        $book->increment('copies');
-        $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+        $book = CopyCirculation::checkin($usage);
 
         AuditLogger::log('borrow_returned', 'Faculty member ' . $faculty->first_name . ' ' . $faculty->last_name . ' returned "' . $book->title . '"', [
             'usage_id'       => $usage->id,

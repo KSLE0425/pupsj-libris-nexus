@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Services\CopyCirculation;
 use App\Http\Controllers\Controller;
 use App\Models\ActivityLog;
 use App\Models\Book;
@@ -395,7 +396,26 @@ class OperationsController extends Controller
 
             if ($request->boolean('condemn_book')) {
                 $book = Book::find($report->book_id);
-                if ($book) {
+                $copyId = $report->book_usage_id ? BookUsage::whereKey($report->book_usage_id)->value('book_copy_id') : null;
+                if ($book && $copyId && ($copy = \App\Models\BookCopy::find($copyId))) {
+                    // Only the damaged copy is condemned; the title stays in
+                    // circulation while it has other copies.
+                    $copy->update([
+                        'status' => 'condemned',
+                        'notes'  => trim(($copy->notes ? $copy->notes . "
+" : '') . 'Condemned ' . now()->toDateString() . ': ' . ($validated['admin_notes'] ?? 'damage assessment')),
+                    ]);
+                    $book->syncCopyCount();
+                    $inService = \App\Models\BookCopy::where('book_id', $book->id)
+                        ->whereNotIn('status', ['condemned', 'lost', 'withdrawn'])->exists();
+                    if (!$inService) {
+                        $book->is_condemned = true;
+                        $book->condemned_at = now();
+                        $book->condemnation_reason = $validated['admin_notes'] ?? 'Condemned after damage assessment.';
+                        $book->status = 'archived';
+                        $book->save();
+                    }
+                } elseif ($book) {
                     $book->is_condemned = true;
                     $book->condemned_at = now();
                     $book->condemnation_reason = $validated['admin_notes'] ?? 'Condemned after damage assessment.';
@@ -1192,9 +1212,8 @@ class OperationsController extends Controller
         ]);
 
         if ($book->copies > 0) {
-            $book->decrement('copies');
+            CopyCirculation::checkout($usage);
         }
-        $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
 
         $adminUser  = $request->user();
         $adminName  = $adminUser?->name ?? $adminUser?->email ?? 'Admin';

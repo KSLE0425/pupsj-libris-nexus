@@ -135,9 +135,34 @@ class ReceiptPrinterService
     }
 
     /**
+     * Print one QR label per physical copy (each encodes COPY:{id} and shows
+     * the copy's own accession and call number). Condemned titles/copies are skipped.
+     */
+    public function printCopyLabelsBatch(array $copyIds): int
+    {
+        $copies = \App\Models\BookCopy::with('book')
+            ->whereIn('id', $copyIds)
+            ->whereNotIn('status', ['condemned', 'lost', 'withdrawn'])
+            ->whereHas('book', fn ($q) => $q->where('status', '!=', 'condemned')->where('is_condemned', false))
+            ->orderBy('book_id')->orderBy('copy_number')
+            ->get();
+        if ($copies->isEmpty()) {
+            throw new Exception("None of the selected copies can be printed (condemned, lost or withdrawn).");
+        }
+
+        $this->printSafely(function (Printer $printer) use ($copies) {
+            foreach ($copies as $copy) {
+                $this->printBookLabelEscpos($printer, $copy->book, $copy);
+            }
+        });
+
+        return $copies->count();
+    }
+
+    /**
      * Format and send ESC/POS commands for a single book label.
      */
-    public function printBookLabelEscpos(Printer $printer, Book $book): void
+    public function printBookLabelEscpos(Printer $printer, Book $book, ?\App\Models\BookCopy $copy = null): void
     {
         // 1. Header: Centered & Bold
         $printer->setJustification(Printer::JUSTIFY_CENTER);
@@ -150,7 +175,7 @@ class ReceiptPrinterService
         $printer->feed(1);
 
         // 3. Middle Section: Center the QR Code (size 4 for 58mm width)
-        $payload = QrCryptoService::encrypt('BOOK:' . $book->id);
+        $payload = $copy ? $copy->qrPayload() : QrCryptoService::encrypt('BOOK:' . $book->id);
         $printer->setJustification(Printer::JUSTIFY_CENTER);
         $printer->qrCode($payload, Printer::QR_ECLEVEL_M, 4);
         $printer->feed(1);
@@ -167,12 +192,14 @@ class ReceiptPrinterService
             $printer->text("By: " . $author . "\n");
         }
 
-        if (!empty($book->accession_number)) {
-            $printer->text("ACC: " . $this->sanitizeText($book->accession_number) . "\n");
+        $accession  = $copy ? $copy->accession_number : $book->accession_number;
+        $callNumber = $copy ? $copy->call_number : $book->loc_number;
+        if (!empty($accession)) {
+            $printer->text("ACC: " . $this->sanitizeText($accession) . "\n");
         }
 
-        if (!empty($book->call_number)) {
-            $printer->text("CALL: " . $this->sanitizeText($book->call_number) . "\n");
+        if (!empty($callNumber)) {
+            $printer->text("CALL: " . $this->sanitizeText($callNumber) . "\n");
         }
         $printer->feed(1);
 

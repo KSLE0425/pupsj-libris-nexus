@@ -417,7 +417,10 @@ class BookController extends Controller
         $catalogFilters = AdminBookFilters::catalogValues($request);
         $copiesFilters  = AdminBookFilters::copiesValues($request);
         $target         = $request->header('HX-Target');
-        $isPartial      = $request->header('HX-Request') && !$request->header('HX-History-Restore-Request');
+        // Only the two results cards are rendered alone. Any other htmx request (e.g. the
+        // sidebar's hx-boost into .main, which sends no HX-Target) gets the full page.
+        $isPartial      = $request->header('HX-Request') && !$request->header('HX-History-Restore-Request')
+            && in_array($target, ['catalogResults', 'copiesResults'], true);
 
         $data = compact('catalogFilters', 'copiesFilters');
 
@@ -437,7 +440,7 @@ class BookController extends Controller
         // Library-wide totals (stat cards and the inventory header), never filtered.
         $data['allBooksStats'] = Book::selectRaw('
             COUNT(*) as total_books,
-            SUM(copies) as total_copies,
+            (SELECT COUNT(*) FROM book_copies JOIN books AS b2 ON b2.id = book_copies.book_id WHERE b2.deleted_at IS NULL) as total_copies,
             SUM(CASE WHEN is_condemned = 1 OR status = \'condemned\' THEN 1 ELSE 0 END) as condemned_count,
             SUM(CASE WHEN status = \'archived\' THEN 1 ELSE 0 END) as archived_count,
             SUM(CASE WHEN status = \'available\' OR status = \'active\' THEN 1 ELSE 0 END) as available_count,
@@ -453,7 +456,9 @@ class BookController extends Controller
 
         $data['collectionTypes'] = CollectionType::whereNull('archived_at')->orderBy('name')->get();
         $data['courses']         = Course::orderBy('name')->get();
-        $data['activeTab']       = $request->query('tab') === 'copies' ? 'copies' : 'catalog';
+        // Back from adding/editing/removing a copy: reopen the Copies tab.
+        $fromCopyForm = session()->has('open_copies') || $request->old('_copy_book');
+        $data['activeTab']       = ($request->query('tab') === 'copies' || $fromCopyForm) ? 'copies' : 'catalog';
 
         return view('books', $data);
     }
@@ -754,8 +759,62 @@ class BookController extends Controller
     // ==============================
     // ESC/POS THERMAL QR PRINTING
     // ==============================
+    /**
+     * Label data for every printable copy of the given titles (one label per copy).
+     * GET /admin/books/copy-labels?book_ids=1,2,3
+     */
+    public function copyLabels(Request $request)
+    {
+        $ids = $request->input('book_ids', []);
+        $ids = is_string($ids) ? explode(',', $ids) : (array) $ids;
+        $ids = array_slice(array_values(array_filter(array_map('intval', $ids))), 0, 5000);
+
+        $books = Book::whereIn('id', $ids)
+            ->where('status', '!=', 'condemned')->where('is_condemned', false)
+            ->with(['physicalCopies' => fn ($q) => $q->whereNotIn('status', ['condemned', 'lost', 'withdrawn'])])
+            ->orderBy('title')
+            ->get(['id', 'title', 'author', 'accession_number', 'loc_number']);
+
+        $labels = [];
+        foreach ($books as $book) {
+            if ($book->physicalCopies->isEmpty()) {
+                $labels[] = ['id' => $book->id, 'copy_id' => null, 'title' => $book->title, 'author' => $book->author ?? '',
+                             'accession' => $book->accession_number ?? '', 'callno' => $book->loc_number ?? ''];
+            }
+            foreach ($book->physicalCopies as $copy) {
+                $labels[] = ['id' => $book->id, 'copy_id' => $copy->id, 'title' => $book->title, 'author' => $book->author ?? '',
+                             'accession' => $copy->accession_number ?? '', 'callno' => $copy->call_number ?? '',
+                             'copy' => $copy->label()];
+            }
+        }
+
+        return response()->json(['labels' => $labels]);
+    }
+
     public function printQr(Request $request, \App\Services\ReceiptPrinterService $printerService)
     {
+        // One label per physical copy (copy_ids), or the older one-per-title labels (book_ids).
+        $copyIds = $request->input('copy_ids', []);
+        $copyIds = array_values(array_filter(array_map('intval', is_string($copyIds) ? explode(',', $copyIds) : (array) $copyIds)));
+        if ($copyIds) {
+            try {
+                $count = $printerService->printCopyLabelsBatch($copyIds);
+                AuditLogger::log('print_qr_labels', "Printed {$count} copy QR labels via ESC/POS thermal printer", [
+                    'count' => $count, 'copy_ids' => $copyIds,
+                ], 'books');
+
+                return response()->json([
+                    'success' => true,
+                    'message' => "Successfully sent {$count} label" . ($count === 1 ? '' : 's') . ' to thermal printer.',
+                    'count'   => $count,
+                ]);
+            } catch (\Throwable $e) {
+                \Log::error('ESC/POS copy QR printing error: ' . $e->getMessage(), ['exception' => $e, 'copy_ids' => $copyIds]);
+
+                return response()->json(['success' => false, 'message' => 'Printer error: ' . $e->getMessage()], 500);
+            }
+        }
+
         $bookIds = $request->input('book_ids', []);
         if (empty($bookIds) && $request->has('book_id')) {
             $bookIds = [$request->input('book_id')];

@@ -30,7 +30,7 @@ class AdminBooksFilteringTest extends TestCase
     {
         static $n = 0;
         $n++;
-        return Book::forceCreate(array_merge([
+        $book = Book::forceCreate(array_merge([
             'title'      => $title,
             'author'     => 'Author ' . $n,
             'barcode'    => 'GEN-' . $n,
@@ -38,6 +38,9 @@ class AdminBooksFilteringTest extends TestCase
             'status'     => 'available',
             'collection' => 'Circulation',
         ], $attrs));
+        $book->ensureCopyRows(); // every title has one book_copies row per copy (Ver 42)
+
+        return $book;
     }
 
     public function test_catalog_filters_run_on_the_server_across_pages(): void
@@ -99,6 +102,20 @@ class AdminBooksFilteringTest extends TestCase
             ->withHeaders(['HX-Request' => 'true', 'HX-History-Restore-Request' => 'true'])
             ->get(route('admin.books'));
         $res->assertOk()->assertSee('id="catalogFilterForm"', false)->assertSee('id="copiesResults"', false);
+    }
+
+    public function test_sidebar_boosted_navigation_gets_the_full_page(): void
+    {
+        $this->book('Boosted');
+
+        // hx-boost from the sidebar targets .main, which has no id, so no HX-Target is sent.
+        $this->actingAs($this->admin, 'web')
+            ->withHeaders(['HX-Request' => 'true', 'HX-Boosted' => 'true'])
+            ->get(route('admin.books'))
+            ->assertOk()
+            ->assertSee('id="catalogResults"', false)
+            ->assertSee('id="copiesResults"', false)
+            ->assertSee('Boosted');
     }
 
     public function test_copies_tab_filters_and_pages_independently(): void

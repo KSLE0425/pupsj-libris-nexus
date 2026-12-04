@@ -219,6 +219,12 @@ Route::prefix('admin')->name('admin.')->middleware(['auth:web', 'auth.session'])
 
     // QR code label image for a book (used by the Print QR feature on the Books page)
     Route::get('/qrcode/books/{book}', [\App\Http\Controllers\QrCodeController::class, 'book'])->name('qrcode.book');
+    Route::get('/qrcode/copies/{copy}', [\App\Http\Controllers\QrCodeController::class, 'copy'])->name('qrcode.copy');
+
+    // Physical copies of a title (Copies & Inventory tab)
+    Route::post('/books/{book}/copies', [\App\Http\Controllers\Admin\CopyController::class, 'store'])->name('books.copies.store');
+    Route::put('/copies/{copy}', [\App\Http\Controllers\Admin\CopyController::class, 'update'])->name('copies.update');
+    Route::delete('/copies/{copy}', [\App\Http\Controllers\Admin\CopyController::class, 'destroy'])->name('copies.destroy');
 
     // Courses
     Route::get('/courses', [App\Http\Controllers\Admin\CourseController::class, 'index'])->name('courses.index');
@@ -267,7 +273,7 @@ Route::get('/faculty-requests', function () {
 Route::get('/books/fetch-by-callnumber/{callNumber}', [BookController::class, 'fetchByCallNumber'])->name('books.fetch-by-callnumber');
 
     Route::get('/books/edit/{id}', function ($id) {
-        $book = Book::findOrFail($id);
+        $book = Book::with('physicalCopies')->findOrFail($id);
         $courses = Course::orderBy('name')->get();
         $collectionTypes = CollectionType::whereNull('archived_at')->orderBy('name')->get();
         return view('edit-book', compact('book', 'courses', 'collectionTypes'));
@@ -315,6 +321,7 @@ Route::get('/books/fetch-by-callnumber/{callNumber}', [BookController::class, 'f
     })->name('books.print-label');
 
     Route::post('/books/print-qr', [BookController::class, 'printQr'])->name('books.print-qr');
+    Route::get('/books/copy-labels', [BookController::class, 'copyLabels'])->name('books.copy-labels');
     Route::get('/books/export/{format}', [BookController::class, 'export'])
         ->whereIn('format', \App\Services\BookCatalogExporter::FORMATS)
         ->name('books.export');

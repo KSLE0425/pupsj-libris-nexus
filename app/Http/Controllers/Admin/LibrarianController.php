@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Services\CopyCirculation;
 use App\Http\Controllers\Controller;
 use App\Models\Book;
 use App\Models\BookUsage;
@@ -60,14 +61,14 @@ class LibrarianController extends Controller
             return response()->json(['message' => 'No available copies.']);
         }
 
-        BookUsage::create([
+        $usage = BookUsage::create([
             'student_id' => $studentId,
             'book_id' => $book->id,
             'time_in' => now(),
             'status' => 'active',
         ]);
 
-        $book->decrement('copies');
+        CopyCirculation::checkout($usage);
 
         return response()->json(['message' => 'Book borrowed successfully!']);
     }
@@ -93,7 +94,7 @@ class LibrarianController extends Controller
             'time_out' => now(),
         ]);
 
-        $usage->book->increment('copies');
+        CopyCirculation::checkin($usage);
 
         return response()->json(['message' => 'Book returned successfully!']);
     }

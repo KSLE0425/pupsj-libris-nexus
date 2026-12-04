@@ -106,32 +106,40 @@ class AdminBookFilters
     public static function copies(Request $request): Builder
     {
         $f = self::copiesValues($request);
-        $query = Book::query()->withCount(['usages as active_borrows_count' => fn ($q) => $q->where('status', 'active')]);
 
-        self::search($query, $f['copies_search'], withCallNumber: false);
+        // Counts come from the physical copies' statuses.
+        $query = Book::query()
+            ->withCount([
+                'physicalCopies as copies_total',
+                'physicalCopies as copies_available' => fn ($q) => $q->where('status', 'available'),
+                'physicalCopies as copies_on_loan'   => fn ($q) => $q->where('status', 'on_loan'),
+            ])
+            ->with(['physicalCopies.activeUsage.student:id,first_name,last_name',
+                    'physicalCopies.activeUsage.faculty:id,first_name,last_name']);
+
+        self::search($query, $f['copies_search'], withCallNumber: true);
 
         if ($f['copies_collection'] !== '') {
             $query->where('collection', $f['copies_collection']);
         }
 
-        // Same arithmetic as the table: available = copies - active borrows.
-        $active    = "(select count(*) from book_usages where book_usages.book_id = books.id and book_usages.status = 'active')";
-        $available = "(coalesce(books.copies, 1) - {$active})";
+        $total     = "(select count(*) from book_copies where book_copies.book_id = books.id)";
+        $available = "(select count(*) from book_copies where book_copies.book_id = books.id and book_copies.status = 'available')";
         match ($f['availability']) {
             'available'    => $query->whereRaw("{$available} > 0"),
             'low-stock'    => $query->whereRaw("{$available} <= 1"),
             'out-of-stock' => $query->whereRaw("{$available} <= 0"),
-            'multiple'     => $query->whereRaw('coalesce(books.copies, 1) > 1'),
-            'single'       => $query->whereRaw('coalesce(books.copies, 1) = 1'),
+            'multiple'     => $query->whereRaw("{$total} > 1"),
+            'single'       => $query->whereRaw("{$total} = 1"),
             default        => null,
         };
 
         match ($f['copies_sort']) {
-            'least-copies'  => $query->orderBy('copies')->orderBy('title'),
-            'most-borrowed' => $query->orderByDesc('active_borrows_count')->orderBy('title'),
+            'least-copies'  => $query->orderBy('copies_total')->orderBy('title'),
+            'most-borrowed' => $query->orderByDesc('copies_on_loan')->orderBy('title'),
             'title'         => $query->orderBy('title'),
             'author'        => $query->orderBy('author')->orderBy('title'),
-            default         => $query->orderByDesc('copies')->orderBy('title'),
+            default         => $query->orderByDesc('copies_total')->orderBy('title'),
         };
 
         return $query->orderBy('id');
@@ -150,7 +158,9 @@ class AdminBookFilters
               ->orWhere('accession_number', 'like', $like)
               ->orWhere('barcode', 'like', $like)
               // every copy's accession number, not only the first copy's
-              ->orWhereHas('physicalCopies', fn ($c) => $c->where('accession_number', 'like', $like));
+              ->orWhereHas('physicalCopies', fn ($c) => $c->where('accession_number', 'like', $like)
+                  ->orWhere('call_number', 'like', $like)
+                  ->orWhere('barcode', 'like', $like));
             if ($withCallNumber) {
                 $q->orWhere('loc_number', 'like', $like);
             }

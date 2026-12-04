@@ -16,6 +16,7 @@ use App\Models\Setting;
 use App\Models\Specialty;
 use App\Models\Student;
 use App\Services\BorrowEligibilityService;
+use App\Services\CopyCirculation;
 use App\Services\AuditLogger;
 use App\Services\QrCryptoService;
 use App\Services\ReservationSettings;
@@ -58,7 +59,7 @@ class KioskController extends Controller
 
         // kiosk.auth guarantees a signed-in patron. Only their own loans can be returned.
         $user = $this->kioskUser();
-        $book = $this->findScannedBook($request->book_id);
+        [$book, $scannedCopy] = CopyCirculation::resolveScan($request->book_id);
 
         if (!$book) {
             return back()->with('kiosk_error', 'Book not found for that barcode.');
@@ -69,12 +70,13 @@ class KioskController extends Controller
         if (!$usage) {
             return back()->with('kiosk_error', self::NOT_YOUR_LOAN);
         }
+        if ($wrong = CopyCirculation::wrongCopyMessage($usage, $scannedCopy)) {
+            return back()->with('kiosk_error', $wrong);
+        }
 
         $usage->update(['status' => 'completed', 'time_out' => now(), 'return_kiosk' => true]);
 
-        $book = $usage->book;
-        $book->increment('copies');
-        $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+        $book = CopyCirculation::checkin($usage);
         $this->triggerNextReservation($book->id);
 
         $patronName = $user->first_name . ' ' . $user->last_name;
@@ -175,7 +177,7 @@ class KioskController extends Controller
             return response()->json(['found' => false, 'message' => 'Missing book ID.']);
         }
 
-        $book = $this->findScannedBook($raw);
+        [$book, $scannedCopy] = CopyCirculation::resolveScan($raw);
 
         if (!$book) {
             return response()->json(['found' => false, 'message' => 'Book not found for that barcode.']);
@@ -183,9 +185,13 @@ class KioskController extends Controller
 
         // Only the signed-in patron's own loans, so the kiosk never reveals who borrowed a book.
         $user = $this->kioskUser();
+        $usage = $this->activeLoanFor($user, $book);
 
-        if (!$this->activeLoanFor($user, $book)) {
+        if (!$usage) {
             return response()->json(['found' => false, 'message' => self::NOT_YOUR_LOAN]);
+        }
+        if ($wrong = CopyCirculation::wrongCopyMessage($usage, $scannedCopy)) {
+            return response()->json(['found' => false, 'message' => $wrong]);
         }
 
         return response()->json([
@@ -368,8 +374,12 @@ class KioskController extends Controller
         ]);
 
         $user->update(['last_activity_at' => now(), 'last_borrow_at' => now()]);
-        $book->decrement('copies');
-        $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+        try {
+            $book = CopyCirculation::checkout($usage);
+        } catch (\App\Exceptions\CopyUnavailableException $e) {
+            $usage->delete();
+            return back()->with('kiosk_error', $e->getMessage());
+        }
 
         $patronName = $user->first_name . ' ' . $user->last_name;
         AuditLogger::log('kiosk_borrow_created', 'Patron ' . $patronName . ' borrowed "' . $book->title . '" via Kiosk (' . $duration['usage_context'] . ')', [
@@ -391,7 +401,7 @@ class KioskController extends Controller
         $request->validate(['book_id' => 'required|string|max:100']);
 
         $user = $this->kioskUser();
-        $book = $this->findScannedBook($request->book_id);
+        [$book, $scannedCopy] = CopyCirculation::resolveScan($request->book_id);
 
         if (!$book) {
             return back()->with('kiosk_error', 'Book not found for that barcode.');
@@ -402,12 +412,13 @@ class KioskController extends Controller
         if (!$usage) {
             return back()->with('kiosk_error', self::NOT_YOUR_LOAN);
         }
+        if ($wrong = CopyCirculation::wrongCopyMessage($usage, $scannedCopy)) {
+            return back()->with('kiosk_error', $wrong);
+        }
 
         $usage->update(['status' => 'completed', 'time_out' => now(), 'return_kiosk' => true]);
 
-        $book = $usage->book;
-        $book->increment('copies');
-        $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+        $book = CopyCirculation::checkin($usage);
         $this->triggerNextReservation($book->id);
 
         $patronName = $user->first_name . ' ' . $user->last_name;
@@ -441,23 +452,15 @@ class KioskController extends Controller
 
         $user  = $this->kioskUser();
         $guard = session('kiosk_guard', 'student');
-        $input = trim(QrCryptoService::decrypt($request->book_id));
-
-        // Normalize QR payloads like "BOOK:123"
-        if (preg_match('/^BOOK:\s*(.+)$/i', $input, $m)) {
-            $input = trim($m[1]);
-        }
-
-        // Look up by barcode first, then fall back to numeric DB ID
-        $book = Book::where('barcode', $input)->first()
-            ?? (is_numeric($input) ? Book::find((int) $input) : null);
+        // Copy QR (COPY:{id}), copy barcode, book QR/barcode or numeric id
+        [$book, $copy, $input] = CopyCirculation::resolveScan($request->book_id);
 
         if (!$book) {
             return back()->with('kiosk_error', 'Book not found for barcode "' . $input . '". Please try again.');
         }
 
         try {
-            return DB::transaction(function () use ($book, $user, $guard, $request) {
+            return DB::transaction(function () use ($book, $copy, $user, $guard, $request) {
                 // If patron has an active loan for this book → return it
                 $activeUsage = BookUsage::where($this->userIdColumn(), $user->id)
                     ->where('book_id', $book->id)
@@ -465,9 +468,11 @@ class KioskController extends Controller
                     ->first();
 
                 if ($activeUsage) {
+                    if ($wrong = CopyCirculation::wrongCopyMessage($activeUsage, $copy)) {
+                        return back()->with('kiosk_error', $wrong);
+                    }
                     $activeUsage->update(['status' => 'completed', 'time_out' => now(), 'return_kiosk' => true]);
-                    $book->increment('copies');
-                    $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+                    $book = CopyCirculation::checkin($activeUsage);
                     $this->triggerNextReservation($book->id);
                     return back()
                         ->with('kiosk_success', '"' . $book->title . '" returned successfully!')
@@ -478,6 +483,9 @@ class KioskController extends Controller
                 // Otherwise attempt to borrow
                 if ($book->copies <= 0 || $book->status !== 'available' || $book->is_condemned) {
                     return back()->with('kiosk_error', '"' . $book->title . '" is not available for borrowing.');
+                }
+                if ($copy && $copy->status !== 'available') {
+                    return back()->with('kiosk_error', 'Copy ' . $copy->label() . ' of "' . $book->title . '" is not available for borrowing.');
                 }
 
                 // Block if another patron has a ready reservation for this book
@@ -501,12 +509,12 @@ class KioskController extends Controller
 
                 $finesEnabled = Setting::getValue('overdue_fines_enabled', '0') === '1';
                 if ($finesEnabled && !$request->boolean('confirm_borrow')) {
-                    return $this->flashPendingBorrow($book, $user, $guard);
+                    return $this->flashPendingBorrow($book, $user, $guard, $copy);
                 }
 
                 $duration = $this->resolveBorrowDuration($request, $user, $guard);
 
-                BookUsage::create([
+                $usage = BookUsage::create([
                     $this->userIdColumn() => $user->id,
                     'book_id'       => $book->id,
                     'time_in'       => now(),
@@ -516,11 +524,13 @@ class KioskController extends Controller
                 ]);
 
                 $user->update(['last_activity_at' => now(), 'last_borrow_at' => now()]);
-                $book->decrement('copies');
-                $book->update(['status' => $book->copies > 0 ? 'available' : 'borrowed']);
+                CopyCirculation::checkout($usage, $copy); // throws -> transaction rolls back
 
                 return back()->with('kiosk_success', '"' . $book->title . '" borrowed successfully!');
             });
+        } catch (\App\Exceptions\CopyUnavailableException $e) {
+            // CopyCirculation: the copy or title has no copy on the shelf.
+            return back()->with('kiosk_error', $e->getMessage());
         } catch (\Throwable $e) {
             // Log the details for staff; don't show internal error text on the kiosk screen.
             \Log::error('Kiosk smart scan failed: ' . $e->getMessage(), ['exception' => $e]);
@@ -531,7 +541,7 @@ class KioskController extends Controller
     /**
      * Flash data so the kiosk dashboard can show the borrow-duration modal.
      */
-    private function flashPendingBorrow(Book $book, $user, string $guard)
+    private function flashPendingBorrow(Book $book, $user, string $guard, ?\App\Models\BookCopy $copy = null)
     {
         $maxDays = max(1, (int) Setting::getValue('max_borrow_days_student', 7));
         $studentTakeHomeAllowed = Setting::getValue('student_take_home_allowed', '1') === '1';
@@ -539,7 +549,8 @@ class KioskController extends Controller
 
         return back()
             ->with('kiosk_pending_borrow', true)
-            ->with('kiosk_pending_book_id', $book->id)
+            // The confirm form re-submits this code, so a scanned copy stays that copy.
+            ->with('kiosk_pending_book_id', $copy?->barcode ?? $book->id)
             ->with('kiosk_pending_book_title', $book->title)
             ->with('kiosk_pending_max_days', $maxDays)
             ->with('kiosk_pending_in_library_only', $inLibraryOnly);
@@ -819,20 +830,6 @@ class KioskController extends Controller
 
     private const NOT_YOUR_LOAN = 'This book is not currently borrowed by you.';
 
-    /** Resolves a scanned value (encrypted QR, "BOOK:<code>", barcode, or numeric ID) to a book. */
-    private function findScannedBook(string $raw): ?Book
-    {
-        $input = trim(QrCryptoService::decrypt($raw));
-        if (preg_match('/^BOOK:\s*(.+)$/i', $input, $m)) {
-            $input = trim($m[1]);
-        }
-        if ($input === '') {
-            return null;
-        }
-
-        return Book::where('barcode', $input)->first()
-            ?? (ctype_digit($input) ? Book::find((int) $input) : null);
-    }
 
     /** The patron's own active loan of this book, or null if they don't have it out. */
     private function activeLoanFor($user, Book $book): ?BookUsage

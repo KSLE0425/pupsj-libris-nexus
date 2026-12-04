@@ -94,6 +94,56 @@ class Book extends Model
         return $this->hasMany(BookCopy::class)->orderBy('copy_number')->orderBy('id');
     }
 
+    /**
+     * Create copy rows until the copies on the shelf match `copies` (used by the
+     * spreadsheet importers, which only know a count). The first new row takes
+     * the title's accession number if no copy has it yet. Returns rows created.
+     */
+    public function ensureCopyRows(): int
+    {
+        $available = BookCopy::where('book_id', $this->id)->where('status', 'available')->count();
+        $missing = (int) $this->copies - $available;
+        $acc = trim((string) $this->accession_number);
+        $accFree = $acc !== '' && !BookCopy::where('accession_number', $acc)->exists();
+        $hasRows = BookCopy::where('book_id', $this->id)->exists();
+
+        for ($i = 0; $i < $missing; $i++) {
+            BookCopy::create([
+                'book_id'          => $this->id,
+                'accession_number' => $accFree ? $acc : null,
+                'call_number'      => (!$hasRows && $missing === 1 && $this->loc_number) ? $this->loc_number : null,
+                'status'           => 'available',
+                'shelf_location'   => $this->shelf_location,
+                'source'           => 'import',
+            ]);
+            $accFree = false;
+        }
+
+        return max(0, $missing);
+    }
+
+    /**
+     * Set `copies` (the number on the shelf) from the copies' statuses, and flip
+     * the title between available/borrowed. Archived or condemned titles keep
+     * their status. A title with no copy rows is left alone.
+     */
+    public function syncCopyCount(): void
+    {
+        $rows = BookCopy::where('book_id', $this->id)->toBase()
+            ->selectRaw('COUNT(*) as total, SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as available', ['available'])
+            ->first();
+
+        if (!(int) $rows->total) {
+            return;
+        }
+
+        $this->copies = (int) $rows->available;
+        if (in_array($this->status, ['available', 'borrowed', 'unavailable', null], true) && !$this->is_condemned) {
+            $this->status = $this->copies > 0 ? 'available' : 'borrowed';
+        }
+        $this->save();
+    }
+
     public function tocImages()
     {
         return $this->hasMany(BookTocImage::class);

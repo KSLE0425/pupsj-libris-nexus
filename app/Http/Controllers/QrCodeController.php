@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Book;
+use App\Models\BookCopy;
 use App\Models\Faculty;
 use App\Models\Student;
 use App\Services\QrCryptoService;
@@ -14,6 +15,14 @@ class QrCodeController extends Controller
     {
         $payload = QrCryptoService::encrypt('BOOK:' . $book->id);
         $svg = QrCode::format('svg')->size(300)->generate($payload);
+
+        return response($svg, 200)->header('Content-Type', 'image/svg+xml');
+    }
+
+    /** QR label for one physical copy: scanning it at the kiosk borrows/returns that copy. */
+    public function copy(BookCopy $copy)
+    {
+        $svg = QrCode::format('svg')->size(300)->generate($copy->qrPayload());
 
         return response($svg, 200)->header('Content-Type', 'image/svg+xml');
     }

@@ -132,6 +132,7 @@ class BookImportService
                     'status'             => 'available',
                     'is_new_acquisition' => true,
                 ]);
+                $book->ensureCopyRows(); // one book_copies row per copy
 
                 $counts['imported']++;
                 $totalCopiesAdded += $copies;
@@ -225,6 +226,7 @@ class BookImportService
             $book->loc_number = $item['call_number'] ?? $item['loc_number'];
         }
         $book->save();
+        $book->ensureCopyRows();
 
         AuditLogger::log('book_copy_added', 'Added ' . $copies . ' copy/copies to existing book "' . $book->title . '" (Acc: ' . ($book->accession_number ?? 'N/A') . ', Total Copies: ' . $book->copies . ')', [
             'book_id'          => $book->id,
@@ -276,6 +278,7 @@ class BookImportService
 
         $before = $book->only(array_keys($changes));
         $book->fill($changes)->save();
+        $book->ensureCopyRows();
 
         AuditLogger::log('book_import_updated', 'Updated existing book "' . $book->title . '" from an import file', [
             'book_id'       => $book->id,
