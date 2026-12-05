@@ -118,7 +118,9 @@ def classify_path(rel: Path) -> dict:
     tree = "other"
     if normed and normed[0].startswith("bookcollection"):
         tree = "collections"
-    elif normed and normed[0] == "books":
+    elif normed:
+        # "Books/..." in the earlier batches; batch 4-12 was unzipped without the Books folder
+        # (New Acquisitions/, Alexis/, Gio/, Trunks/ at the top), so any other folder holds book photos.
         tree = "books"
 
     category = "unsorted"
@@ -656,7 +658,10 @@ def main() -> int:
     print("5/6 Match against the catalog (read-only)")
     catalog = existing_books(APP_ROOT, args.mysql)
 
-    by_id = {p["id"]: p for p in photos}
+    # Exact duplicates share an id (the fingerprint); keep the first copy, the one that was read.
+    by_id = {}
+    for p in photos:
+        by_id.setdefault(p["id"], p)
     for b in bundles:
         book, how = match_existing(b["ocr_title"], b["ocr_call_number"], b["ocr_accession"], catalog)
         b["existing_book_id"], b["matched_by"] = (book["id"], how) if book else (None, "")
