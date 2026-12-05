@@ -158,6 +158,37 @@ class BookCopiesTest extends TestCase
         $this->assertSame('NEW-1', $book->accession_number);
     }
 
+    public function test_edit_book_saves_a_research_title_without_a_year(): void
+    {
+        // e.g. the "Morsel" business plan: no year printed on it, imported with publication_year empty
+        $program = \App\Models\Course::create(['code' => 'BSENT', 'name' => 'Bachelor of Science in Entrepreneurship']);
+        $ri = $this->type('Research and Innovation');
+        $book = Book::forceCreate([
+            'title' => 'Morsel: A Business Plan', 'author' => 'Abraham, Gelyn', 'barcode' => 'THS-900', 'copies' => 3,
+            'status' => 'available', 'collection' => $ri->name, 'collection_type_id' => $ri->id,
+            'research_type' => 'thesis', 'course_id' => $program->id, 'publication_year' => null,
+        ]);
+        $rows = [];
+        for ($i = 1; $i <= 3; $i++) {
+            $rows[] = ['id' => BookCopy::create(['book_id' => $book->id, 'copy_number' => $i])->id,
+                'accession_number' => '', 'call_number' => ''];
+        }
+
+        $edit = $this->actingAs($this->admin, 'web')->get(route('admin.books.edit', $book->id))->assertOk();
+        $this->assertDoesNotMatchRegularExpression('/id="publicationYearInput"[^>]*required/', $edit->getContent());
+
+        $this->actingAs($this->admin, 'web')->post(route('admin.books.update', $book), [
+            'title' => 'Morsel: A Business Plan', 'author' => 'Abraham, Gelyn; Cristobal, Denielle',
+            'publication_year' => '', 'collection_type_id' => $ri->id, 'research_type' => 'thesis',
+            'course_id' => $program->id, 'copy_rows' => $rows,
+        ])->assertSessionHasNoErrors();
+
+        $book->refresh();
+        $this->assertNull($book->publication_year);
+        $this->assertSame('Abraham, Gelyn; Cristobal, Denielle', $book->author);
+        $this->assertSame(3, $book->physicalCopies()->count());
+    }
+
     public function test_edit_cannot_touch_another_books_copy(): void
     {
         $book = $this->bookWithCopies(1, 'GEN-1');

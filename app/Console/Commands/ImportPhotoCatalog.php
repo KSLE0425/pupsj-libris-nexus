@@ -6,6 +6,7 @@ use App\Models\Book;
 use App\Models\BookCopy;
 use App\Models\BookTocImage;
 use App\Models\CollectionType;
+use App\Models\Course;
 use App\Services\BarcodeGenerator;
 use App\Support\CopyIdentifiers;
 use Illuminate\Console\Command;
@@ -53,6 +54,9 @@ class ImportPhotoCatalog extends Command
     private array $writtenFiles = [];
 
     private array $types = [];
+
+    /** @var array<string, int> programs.code => id */
+    private array $programs = [];
 
     public function handle(): int
     {
@@ -183,7 +187,11 @@ class ImportPhotoCatalog extends Command
             $primary = null; // books.accession_number is unique; the copy row still records it
         }
 
+        [$researchType, $courseId] = $this->researchFields($row, $type);
+
         return Book::create([
+            'research_type'      => $researchType,
+            'course_id'          => $courseId,
             'title'              => $row['title'],
             'author'             => $this->clean($row['author']) ?? 'Unknown Author',
             'publisher'          => $this->clean($row['publisher']),
@@ -198,7 +206,8 @@ class ImportPhotoCatalog extends Command
             'barcode'            => BarcodeGenerator::next($type?->name),
             'copies'             => 0, // set from the copy rows (syncCopyCount)
             'status'             => 'available',
-            'is_new_acquisition' => true,
+            // optional column; theses go in like the existing R&I titles (not on the New Acquisitions shelf)
+            'is_new_acquisition' => ($flag = $this->clean($row['new_acquisition'] ?? null)) === null ? true : (bool) (int) $flag,
             'is_filipino_author' => (bool) $row['fil_author'],
             'is_ph_published'    => (bool) $row['ph_published'],
             'is_ph_subject'      => (bool) $row['ph_subject'],
@@ -389,6 +398,37 @@ class ImportPhotoCatalog extends Command
         return BookCopy::where('accession_number', $acc)
                 ->when($sameBookAllowed, fn ($q) => $q->where('book_id', '!=', $bookId))->exists()
             || Book::withTrashed()->where('accession_number', $acc)->where('id', '!=', $bookId)->exists();
+    }
+
+    /**
+     * Optional titles.csv columns for Research and Innovation works: research_type (capstone / thesis)
+     * and program (a programs.code, e.g. BSIT). An unknown value fails that title instead of guessing.
+     *
+     * @return array{0: ?string, 1: ?int}
+     */
+    private function researchFields(array $row, ?CollectionType $type): array
+    {
+        $researchType = $this->clean($row['research_type'] ?? null);
+        $code = $this->clean($row['program'] ?? null);
+        if ($researchType === null && $code === null) {
+            return [null, null];
+        }
+        if (! $type?->has_research_type) {
+            throw new \RuntimeException('research_type / program are only for a research collection, not ' . ($type?->name ?? 'none'));
+        }
+        if ($researchType !== null) {
+            $researchType = strtolower($researchType);
+            if (! in_array($researchType, ['capstone', 'thesis'], true)) {
+                throw new \RuntimeException("Unknown research type '{$researchType}' (capstone or thesis)");
+            }
+        }
+        $courseId = null;
+        if ($code !== null) {
+            $courseId = $this->programs[$code] ??= Course::where('code', $code)->value('id')
+                ?? throw new \RuntimeException("No program with code '{$code}' in the programs table");
+        }
+
+        return [$researchType, $courseId];
     }
 
     private function collectionType(?string $name): ?CollectionType

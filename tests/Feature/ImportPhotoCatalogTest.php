@@ -203,6 +203,63 @@ class ImportPhotoCatalogTest extends TestCase
         $this->assertSame(3, $book->copies);
     }
 
+    private function writeThesis(array $extra): void
+    {
+        $this->writeCsv('titles.csv', array_merge(['key', 'title', 'author', 'publisher', 'publisher_source', 'year', 'edition',
+            'isbn', 'call_number', 'collection', 'fil_author', 'ph_published', 'ph_subject', 'shelf_location', 'cover_file',
+            'contents_files', 'review'], array_keys($extra)), [
+            array_merge(['T100', 'KLynX+: Barangay records', 'Semera, Carl Louie A.', '', '', '', '', '', '2425-BSIT-(SJ)-C5',
+                'Research and Innovation', '0', '0', '0', '', '', '', ''], array_values($extra)),
+        ]);
+        $this->writeCsv('copies.csv', ['title_key', 'copy_number', 'accession_number', 'source', 'photo_verified', 'photos'], [
+            ['T100', '1', '', 'thesis photos', '1', 'a'],
+        ]);
+    }
+
+    public function test_research_type_and_program_are_set_from_the_batch(): void
+    {
+        $program = \App\Models\Course::create(['code' => 'BSIT', 'name' => 'Bachelor of Science in Information Technology']);
+        $this->writeThesis(['research_type' => 'capstone', 'program' => 'BSIT', 'new_acquisition' => '0']);
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+
+        $book = Book::where('title', 'KLynX+: Barangay records')->firstOrFail();
+        $this->assertSame('capstone', $book->research_type);
+        $this->assertSame($program->id, (int) $book->course_id);
+        $this->assertFalse($book->is_new_acquisition);
+        $this->assertNull($book->publication_year);
+        $this->assertSame([null, null, null], $book->physicalCopies->pluck('accession_number')->all());
+        $this->assertSame(['2425-BSIT-(SJ)-C5 c.1', '2425-BSIT-(SJ)-C5 c.2', '2425-BSIT-(SJ)-C5 c.3'],
+            $book->physicalCopies->pluck('call_number')->all());
+        $this->assertSame(3, $book->copies);
+    }
+
+    public function test_an_unknown_program_code_fails_the_title(): void
+    {
+        $this->writeThesis(['research_type' => 'thesis', 'program' => 'BSXX']);
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+
+        $this->assertSame(0, Book::count());
+        $report = file_get_contents(glob($this->dir . '/report-*.csv')[0]);
+        $this->assertStringContainsString("No program with code 'BSXX'", $report);
+    }
+
+    public function test_research_fields_are_refused_outside_a_research_collection(): void
+    {
+        $this->writeCsv('titles.csv', ['key', 'title', 'author', 'publisher', 'publisher_source', 'year', 'edition', 'isbn',
+            'call_number', 'collection', 'fil_author', 'ph_published', 'ph_subject', 'research_type'], [
+            ['P020', 'A novel', 'X', '', '', '', '', '', '', 'Circulation', '0', '0', '0', 'thesis'],
+        ]);
+        $this->writeCsv('copies.csv', ['title_key', 'copy_number', 'accession_number', 'source', 'photo_verified', 'photos'], [
+            ['P020', '1', '', 'photo', '1', 'a'],
+        ]);
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+
+        $this->assertSame(0, Book::count());
+    }
+
     public function test_a_call_number_already_used_fails_that_title_only(): void
     {
         $other = Book::forceCreate(['title' => 'Other', 'author' => 'X', 'barcode' => 'GEN-92', 'copies' => 1,
