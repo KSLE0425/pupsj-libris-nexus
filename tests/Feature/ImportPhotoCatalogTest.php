@@ -272,6 +272,86 @@ class ImportPhotoCatalogTest extends TestCase
         $this->assertNotNull(Book::where('title', 'Tales of Korea')->first());
     }
 
+    private function imagesOnlyBatch(array $rows): void
+    {
+        $this->writeCsv('titles.csv', ['key', 'existing_book_id', 'title', 'cover_file', 'contents_files'], $rows);
+        unlink("{$this->dir}/copies.csv");   // --images-only does not need it
+    }
+
+    private function thesis(string $barcode, array $extra = []): Book
+    {
+        return Book::forceCreate(array_merge(['title' => "Thesis {$barcode}", 'author' => 'Someone', 'barcode' => $barcode,
+            'copies' => 3, 'status' => 'available', 'collection' => 'Research and Innovation', 'loc_number' => 'X1',
+            'publication_year' => 2025, 'research_type' => 'thesis'], $extra));
+    }
+
+    public function test_images_only_adds_a_cover_and_contents_to_a_book_without_images(): void
+    {
+        $book = $this->thesis('THS-901');
+        BookCopy::create(['book_id' => $book->id, 'copy_number' => 1]);
+        $before = $book->fresh()->only(['title', 'author', 'loc_number', 'publication_year', 'copies', 'research_type']);
+        $this->imagesOnlyBatch([['TH1', (string) $book->id, $book->title, 'images/cover1.jpg', 'images/toc1.jpg images/toc2.jpg']]);
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir, '--images-only' => true])->assertSuccessful();
+
+        $book->refresh();
+        $this->assertSame("book_covers/book-{$book->id}-cover.jpg", $book->title_cover_image_path);
+        $this->assertSame("book_toc/book-{$book->id}-toc-1.jpg", $book->toc_image_path);
+        $this->assertSame(["book_toc/book-{$book->id}-toc-2.jpg"], $book->tocImages->pluck('path')->all());
+        Storage::disk('public')->assertExists($book->title_cover_image_path);
+        [$w, $h] = getimagesizefromstring(Storage::disk('public')->get($book->title_cover_image_path));
+        $this->assertSame(1400, max($w, $h));                          // resized like the book covers
+        $this->assertSame($before, $book->only(array_keys($before)));  // nothing else changed
+        $this->assertSame(1, BookCopy::count());                       // no copies added
+        $this->assertSame(1, Book::count());
+    }
+
+    public function test_images_only_never_replaces_an_existing_cover_or_contents(): void
+    {
+        $withCover = $this->thesis('THS-902', ['title_cover_image_path' => 'book_covers/mine.jpg']);
+        $withToc = $this->thesis('THS-903', ['toc_image_path' => 'book_toc/mine-1.jpg']);
+        $withExtraToc = $this->thesis('THS-904');
+        \App\Models\BookTocImage::create(['book_id' => $withExtraToc->id, 'path' => 'book_toc/mine-2.jpg']);
+        $this->imagesOnlyBatch([
+            ['TH2', (string) $withCover->id, '', 'images/cover1.jpg', 'images/toc1.jpg'],
+            ['TH3', (string) $withToc->id, '', 'images/cover1.jpg', 'images/toc1.jpg'],
+            ['TH4', (string) $withExtraToc->id, '', '', 'images/toc1.jpg'],
+        ]);
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir, '--images-only' => true])->assertSuccessful();
+
+        $this->assertSame('book_covers/mine.jpg', $withCover->fresh()->title_cover_image_path);      // kept
+        $this->assertSame("book_toc/book-{$withCover->id}-toc-1.jpg", $withCover->fresh()->toc_image_path); // had none
+        $this->assertSame("book_covers/book-{$withToc->id}-cover.jpg", $withToc->fresh()->title_cover_image_path);
+        $this->assertSame('book_toc/mine-1.jpg', $withToc->fresh()->toc_image_path);                  // kept
+        $this->assertNull($withExtraToc->fresh()->toc_image_path);                                    // kept as it was
+        $this->assertSame(['book_toc/mine-2.jpg'], $withExtraToc->fresh()->tocImages->pluck('path')->all());
+        $this->assertFalse(Storage::disk('public')->exists("book_toc/book-{$withExtraToc->id}-toc-1.jpg"));
+    }
+
+    public function test_images_only_needs_an_existing_book_and_dry_run_writes_nothing(): void
+    {
+        $book = $this->thesis('THS-905');
+        $this->imagesOnlyBatch([
+            ['TH5', (string) $book->id, '', 'images/cover1.jpg', ''],
+            ['TH6', '', 'no book id', 'images/cover1.jpg', ''],
+            ['TH7', '99999', 'missing book', 'images/cover1.jpg', ''],
+        ]);
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir, '--images-only' => true, '--dry-run' => true])
+            ->assertSuccessful();
+        $this->assertNull($book->fresh()->title_cover_image_path);
+        $this->assertSame([], Storage::disk('public')->allFiles());
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir, '--images-only' => true])->assertSuccessful();
+        $this->assertNotNull($book->fresh()->title_cover_image_path);
+        $this->assertSame(1, Book::count());
+        $path = collect(glob($this->dir . '/report-2*.csv'))->last();
+        $this->assertStringContainsString('existing_book_id is required', file_get_contents($path));
+        $lines = array_map(fn ($l) => str_getcsv($l, escape: ''), array_slice(file($path, FILE_IGNORE_NEW_LINES), 1));
+        $this->assertSame(['images added', 'failed', 'failed'], array_column($lines, 0));
+    }
+
     public function test_dry_run_saves_nothing(): void
     {
         $this->artisan('import:photo-catalog', ['--dir' => $this->dir, '--dry-run' => true])->assertSuccessful();

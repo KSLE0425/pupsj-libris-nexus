@@ -40,7 +40,8 @@ class ImportPhotoCatalog extends Command
     protected $signature = 'import:photo-catalog
         {--dir= : Folder with titles.csv and copies.csv (default: storage/app/photo-import/import)}
         {--image-root= : Folder the cover/contents paths are relative to (default: the nearest folder above --dir with images/)}
-        {--dry-run : Validate and count everything, but save nothing}';
+        {--dry-run : Validate and count everything, but save nothing}
+        {--images-only : Only add images to existing books (existing_book_id): a cover where the book has none, contents pages where it has none; copies.csv is not read and nothing else changes}';
 
     protected $description = 'Import the photographed book catalog (titles, physical copies, cover and contents images)';
 
@@ -62,8 +63,10 @@ class ImportPhotoCatalog extends Command
     {
         $dir = rtrim($this->option('dir') ?: storage_path('app/photo-import/import'), '/\\');
         $dryRun = (bool) $this->option('dry-run');
+        $imagesOnly = (bool) $this->option('images-only');
+        $this->report = $this->writtenFiles = []; // a second run in the same process starts clean
 
-        foreach (['titles.csv', 'copies.csv'] as $file) {
+        foreach ($imagesOnly ? ['titles.csv'] : ['titles.csv', 'copies.csv'] as $file) {
             if (! is_file("{$dir}/{$file}")) {
                 $this->error("Missing {$dir}/{$file} - run tools/photo_import/prepare_import.py first.");
 
@@ -72,7 +75,7 @@ class ImportPhotoCatalog extends Command
         }
 
         $titles = $this->readCsv("{$dir}/titles.csv");
-        $copies = collect($this->readCsv("{$dir}/copies.csv"))->groupBy('title_key');
+        $copies = $imagesOnly ? collect() : collect($this->readCsv("{$dir}/copies.csv"))->groupBy('title_key');
         // image paths in titles.csv are relative to the batch folder (storage/app/photo-import[/batch-...])
         $imageRoot = rtrim($this->option('image-root') ?: $this->defaultImageRoot($dir), '/\\');
 
@@ -82,7 +85,9 @@ class ImportPhotoCatalog extends Command
         DB::beginTransaction();
         try {
             foreach ($titles as $row) {
-                $this->importTitle($row, $copies->get($row['key'], collect())->all(), $imageRoot, $dryRun);
+                $imagesOnly
+                    ? $this->addImagesToExisting($row, $imageRoot, $dryRun)
+                    : $this->importTitle($row, $copies->get($row['key'], collect())->all(), $imageRoot, $dryRun);
                 $bar->advance();
             }
             $dryRun ? DB::rollBack() : DB::commit();
@@ -99,7 +104,7 @@ class ImportPhotoCatalog extends Command
         $this->newLine(2);
 
         $reportPath = $this->writeReport($dir, $dryRun);
-        $this->summary($reportPath, $dryRun);
+        $imagesOnly ? $this->imagesSummary($reportPath, $dryRun) : $this->summary($reportPath, $dryRun);
 
         return self::SUCCESS;
     }
@@ -155,6 +160,82 @@ class ImportPhotoCatalog extends Command
         }
 
         $this->report[] = $entry;
+    }
+
+    /**
+     * --images-only: a cover for a book that has none, contents pages for a book that has none.
+     * An image the book already has is never replaced; no other field and no copy is touched.
+     */
+    private function addImagesToExisting(array $row, string $imageRoot, bool $dryRun): void
+    {
+        $entry = ['result' => '', 'title_key' => $row['key'] ?? '', 'book_id' => $row['existing_book_id'] ?? '',
+            'title' => $row['title'] ?? '', 'cover' => '', 'contents_pages' => 0, 'kept' => '', 'problem' => ''];
+
+        try {
+            DB::transaction(function () use ($row, $imageRoot, $dryRun, &$entry) {
+                $id = $this->clean($row['existing_book_id'] ?? null)
+                    ?? throw new \RuntimeException('existing_book_id is required with --images-only');
+                $book = Book::findOrFail((int) $id);
+
+                $add = [];
+                $kept = [];
+                if ($this->clean($row['cover_file'] ?? null) !== null) {
+                    if ($book->title_cover_image_path) {
+                        $kept[] = 'existing cover';
+                    } else {
+                        $add['cover_file'] = $row['cover_file'];
+                    }
+                }
+                if ($this->clean($row['contents_files'] ?? null) !== null) {
+                    if ($book->toc_image_path || $book->tocImages()->exists()) {
+                        $kept[] = 'existing contents pages';
+                    } else {
+                        $add['contents_files'] = $row['contents_files'];
+                    }
+                }
+                $entry['kept'] = implode('; ', $kept);
+
+                if (! $add) {
+                    $entry['result'] = 'nothing to add';
+
+                    return;
+                }
+                $entry['result'] = 'images added';
+                if ($dryRun) {
+                    $entry['cover'] = $add['cover_file'] ?? '';
+                    $entry['contents_pages'] = min(self::CONTENTS_LIMIT,
+                        count(array_filter(explode(' ', $add['contents_files'] ?? ''))));
+
+                    return;
+                }
+                [$entry['cover'], $entry['contents_pages'], $problem] = $this->attachImages($book, $add, $imageRoot);
+                if ($problem) {
+                    $entry['problem'] = $problem;
+                }
+            });
+        } catch (\Throwable $e) {
+            $entry['result'] = 'failed';
+            $entry['problem'] = Str::limit($e->getMessage(), 300);
+        }
+
+        $this->report[] = $entry;
+    }
+
+    private function imagesSummary(string $reportPath, bool $dryRun): void
+    {
+        $rows = collect($this->report);
+        $added = $rows->where('result', 'images added');
+        $this->table(['Result', 'Books', 'Covers', 'Contents pages'], [
+            ['Images added', $added->count(), $added->where('cover', '!=', '')->count(), $added->sum('contents_pages')],
+            ['Nothing to add (kept what it has)', $rows->where('result', 'nothing to add')->count(), 0, 0],
+            ['Failed', $rows->where('result', 'failed')->count(), 0, 0],
+        ]);
+        $this->line('Existing images kept: ' . $rows->where('kept', '!=', '')->count() . ' books'
+            . ($dryRun ? '' : ', image problems: ' . $rows->where('problem', '!=', '')->where('result', '!=', 'failed')->count()));
+        foreach ($rows->where('result', 'failed') as $f) {
+            $this->warn("Failed {$f['title_key']} (book {$f['book_id']}): {$f['problem']}");
+        }
+        $this->info("Report: {$reportPath}");
     }
 
     private function findExisting(array $row, array $accessions): ?Book
