@@ -7,6 +7,7 @@ use App\Models\BookCopy;
 use App\Models\BookTocImage;
 use App\Models\CollectionType;
 use App\Services\BarcodeGenerator;
+use App\Support\CopyIdentifiers;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -37,7 +38,7 @@ class ImportPhotoCatalog extends Command
 {
     protected $signature = 'import:photo-catalog
         {--dir= : Folder with titles.csv and copies.csv (default: storage/app/photo-import/import)}
-        {--image-root= : Folder the cover/contents paths are relative to (default: the parent of --dir)}
+        {--image-root= : Folder the cover/contents paths are relative to (default: the nearest folder above --dir with images/)}
         {--dry-run : Validate and count everything, but save nothing}';
 
     protected $description = 'Import the photographed book catalog (titles, physical copies, cover and contents images)';
@@ -69,7 +70,7 @@ class ImportPhotoCatalog extends Command
         $titles = $this->readCsv("{$dir}/titles.csv");
         $copies = collect($this->readCsv("{$dir}/copies.csv"))->groupBy('title_key');
         // image paths in titles.csv are relative to the batch folder (storage/app/photo-import[/batch-...])
-        $imageRoot = rtrim($this->option('image-root') ?: dirname($dir), '/\\');
+        $imageRoot = rtrim($this->option('image-root') ?: $this->defaultImageRoot($dir), '/\\');
 
         $this->info(($dryRun ? '[dry run] ' : '') . count($titles) . ' titles, ' . $copies->flatten(1)->count() . ' copies to process.');
         $bar = $this->output->createProgressBar(count($titles));
@@ -104,7 +105,7 @@ class ImportPhotoCatalog extends Command
         $entry = [
             'result' => '', 'title_key' => $row['key'], 'book_id' => '', 'barcode' => '', 'title' => $row['title'],
             'author' => $row['author'], 'publisher' => $row['publisher'], 'publisher_source' => $row['publisher_source'],
-            'collection' => $row['collection'], 'copies_created' => 0, 'accession_numbers' => '',
+            'collection' => $row['collection'], 'copies_created' => 0, 'accession_numbers' => '', 'call_numbers' => '',
             'cover' => '', 'contents_pages' => 0, 'problem' => '', 'review' => $row['review'] ?? '',
         ];
 
@@ -118,21 +119,27 @@ class ImportPhotoCatalog extends Command
                     $entry['result'] = 'created';
                 }
 
-                $added = $this->addCopies($book, $copyRows, $row);
+                $added = $this->addCopies($book, $copyRows, $row, $entry['result'] === 'created');
                 if ($entry['result'] === '') {
                     $entry['result'] = $added ? 'copies added' : 'already imported';
-                    if ($added) {
-                        $book->increment('copies', count($added));
-                    }
                 }
+                // Ver 42: books.copies is the number of copies on the shelf, counted from the copy rows.
+                $book->syncCopyCount();
 
                 $entry['book_id'] = $book->id;
                 $entry['barcode'] = $book->barcode;
                 $entry['copies_created'] = count($added);
                 $entry['accession_numbers'] = implode(' | ', array_filter(array_column($added, 'accession_number')));
+                $entry['call_numbers'] = implode(' | ', array_filter(array_column($added, 'call_number')));
 
                 if ($entry['result'] === 'created' && ! $dryRun) {
                     [$entry['cover'], $entry['contents_pages'], $problem] = $this->attachImages($book, $row, $imageRoot);
+                    if ($problem) {
+                        $entry['problem'] = $problem;
+                    }
+                } elseif (! $dryRun && ! $book->title_cover_image_path && $this->clean($row['cover_file'] ?? null)) {
+                    // An existing book only gets a cover when it has none; nothing else of it is changed.
+                    [$entry['cover'], , $problem] = $this->attachImages($book, ['cover_file' => $row['cover_file']], $imageRoot);
                     if ($problem) {
                         $entry['problem'] = $problem;
                     }
@@ -189,7 +196,7 @@ class ImportPhotoCatalog extends Command
             'collection_type_id' => $type?->id,
             'collection'         => $type?->name,
             'barcode'            => BarcodeGenerator::next($type?->name),
-            'copies'             => max(count($copyRows), $type?->minCopies() ?? 1),
+            'copies'             => 0, // set from the copy rows (syncCopyCount)
             'status'             => 'available',
             'is_new_acquisition' => true,
             'is_filipino_author' => (bool) $row['fil_author'],
@@ -198,47 +205,98 @@ class ImportPhotoCatalog extends Command
         ]);
     }
 
-    /** @return array<int, array> the copy rows that were saved */
-    private function addCopies(Book $book, array $copyRows, array $row): array
+    /**
+     * Ver 42: every new copy gets a call number ("<base> c.N" when the title has more than one copy)
+     * and a unique barcode (BookCopy hook). Copies of one Research and Innovation title may share an
+     * accession number; everywhere else an accession number already on record means the copy is there.
+     * A new research title is padded to its minimum (3) copies, as Add Book does.
+     *
+     * @return array<int, array> the copy rows that were saved
+     */
+    private function addCopies(Book $book, array $copyRows, array $row, bool $isNew = false): array
     {
         $existing = BookCopy::where('book_id', $book->id)->get();
-        $known = $existing->pluck('accession_number')->filter()->all();
+        $type = $book->collection_type_id ? CollectionType::find($book->collection_type_id) : null;
+        $isResearch = (bool) $type?->has_research_type;
+        // research titles: how many copies already carry each accession number (they may share one)
+        $onRecord = $existing->pluck('accession_number')->filter()->countBy()->all();
         $unnumberedLeft = max(0, collect($copyRows)->where('accession_number', '')->count()
             - $existing->whereNull('accession_number')->count());
         $next = (int) $existing->max('copy_number');
         $added = [];
 
+        $keep = [];
         foreach ($copyRows as $c) {
             $acc = $this->clean($c['accession_number']);
-            if ($acc !== null && (in_array($acc, $known, true) || $this->accessionTaken($acc, $book->id))) {
-                continue;
-            }
-            if ($acc === null) {
+            if ($acc !== null) {
+                if (($onRecord[$acc] ?? 0) > 0) {
+                    $onRecord[$acc]--;   // this copy is already recorded
+                    continue;
+                }
+                if (! $isResearch && ($this->accessionTaken($acc, $book->id) || in_array($acc, array_column($keep, 'acc'), true))) {
+                    continue;
+                }
+                if ($isResearch && $this->accessionTaken($acc, $book->id, sameBookAllowed: true)) {
+                    continue;
+                }
+            } else {
                 if ($unnumberedLeft === 0) {
                     continue;
                 }
                 $unnumberedLeft--;
             }
+            $keep[] = ['acc' => $acc, 'row' => $c];
+        }
+        if ($isNew && $isResearch) {
+            while (count($keep) < $type->minCopies()) {
+                $keep[] = ['acc' => null, 'row' => ['accession_number' => '', 'photo_verified' => '', 'photos' => '',
+                    'source' => 'research minimum (not photographed)', 'call_number' => '']];
+            }
+        }
+
+        $total = $existing->count() + count($keep);
+        $base = $this->baseCallNumber($book, $existing, $row);
+
+        foreach ($keep as $k) {
+            $c = $k['row'];
+            $acc = $k['acc'];
+            $number = ++$next;
+            $call = $this->clean($c['call_number'] ?? null)
+                ?? ($base === null ? null : ($total > 1 ? "{$base} c.{$number}" : $base));
+            if ($call !== null && ($conflict = CopyIdentifiers::callNumberConflict($call))) {
+                throw new \RuntimeException("Copy c.{$number}: {$conflict}");
+            }
 
             $notes = array_filter([
                 $c['photo_verified'] ? 'Seen in the shelf photos (' . count(array_filter(explode(' ', $c['photos']))) . ' photos).' : null,
                 $acc === null ? 'Accession number not recorded - read it from the book.' : null,
-                $next === 0 && ($row['review'] ?? '') !== '' ? 'Review: ' . $row['review'] : null,
+                $number === 1 && ($row['review'] ?? '') !== '' ? 'Review: ' . $row['review'] : null,
             ]);
 
             BookCopy::create([
                 'book_id'          => $book->id,
                 'accession_number' => $acc,
-                'copy_number'      => ++$next,
+                'copy_number'      => $number,
+                'call_number'      => $call,
                 'status'           => 'available',
                 'shelf_location'   => $this->clean($row['shelf_location'] ?? null),
                 'source'           => 'photo-import: ' . $c['source'],
                 'notes'            => $notes ? Str::limit(implode(' ', $notes), 2000) : null,
             ]);
-            $added[] = ['accession_number' => $acc];
+            $added[] = ['accession_number' => $acc, 'call_number' => $call];
         }
 
         return $added;
+    }
+
+    /** The title's call number without a copy suffix: from its copies, else the book, else the batch row. */
+    private function baseCallNumber(Book $book, $existing, array $row): ?string
+    {
+        $call = $existing->pluck('call_number')->filter()->first()
+            ?? $this->clean($book->loc_number)
+            ?? $this->clean($row['call_number'] ?? null);
+
+        return $call === null ? null : (trim(preg_replace('/\s+c\.\s*\d+$/i', '', $call)) ?: null);
     }
 
     /** @return array{0: string, 1: int, 2: ?string} cover path, contents pages stored, problem */
@@ -300,6 +358,21 @@ class ImportPhotoCatalog extends Command
         return true;
     }
 
+    /**
+     * The batch folder holding images/: --dir is <batch>/import, or <batch>/import/ready when the
+     * files come from dedupe_batch.py, so look up to three folders above it.
+     */
+    private function defaultImageRoot(string $dir): string
+    {
+        for ($d = dirname($dir), $i = 0; $i < 3; $d = dirname($d), $i++) {
+            if (is_dir("{$d}/images")) {
+                return $d;
+            }
+        }
+
+        return dirname($dir);
+    }
+
     private function deleteWrittenFiles(): void
     {
         foreach ($this->writtenFiles as $path) {
@@ -307,10 +380,14 @@ class ImportPhotoCatalog extends Command
         }
     }
 
-    /** The accession number is already recorded on another book or copy (book_copies.accession_number is unique). */
-    private function accessionTaken(string $acc, int $bookId): bool
+    /**
+     * The accession number is already recorded on a copy or another book. With $sameBookAllowed
+     * (research titles) only copies of other books count: one title's copies may share a number.
+     */
+    private function accessionTaken(string $acc, int $bookId, bool $sameBookAllowed = false): bool
     {
-        return BookCopy::where('accession_number', $acc)->exists()
+        return BookCopy::where('accession_number', $acc)
+                ->when($sameBookAllowed, fn ($q) => $q->where('book_id', '!=', $bookId))->exists()
             || Book::withTrashed()->where('accession_number', $acc)->where('id', '!=', $bookId)->exists();
     }
 

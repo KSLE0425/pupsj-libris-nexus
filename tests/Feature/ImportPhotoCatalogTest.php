@@ -98,6 +98,22 @@ class ImportPhotoCatalogTest extends TestCase
         $this->assertStringContainsString('cover image images/missing.jpg could not be read', file_get_contents($report[0]));
     }
 
+    public function test_images_are_found_when_the_files_come_from_import_ready(): void
+    {
+        // dedupe_batch.py writes <batch>/import/ready/*.csv; the photos stay in <batch>/images
+        mkdir($this->dir . '/ready');
+        foreach (['titles.csv', 'copies.csv'] as $f) {
+            copy("{$this->dir}/{$f}", "{$this->dir}/ready/{$f}");
+        }
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir . '/ready'])->assertSuccessful();
+
+        $book = Book::where('title', 'Heritage tourism')->firstOrFail();
+        $this->assertSame("book_covers/book-{$book->id}-cover.jpg", $book->title_cover_image_path);
+        $this->assertSame("book_toc/book-{$book->id}-toc-1.jpg", $book->toc_image_path);
+        Storage::disk('public')->assertExists($book->title_cover_image_path);
+    }
+
     public function test_running_twice_creates_nothing_new(): void
     {
         $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
@@ -106,6 +122,97 @@ class ImportPhotoCatalogTest extends TestCase
         $this->assertSame(3, Book::count());
         $this->assertSame(5, BookCopy::count());
         $this->assertSame(3, Book::where('title', 'Heritage tourism')->value('copies'));
+    }
+
+    public function test_new_copies_get_ver42_call_numbers_and_barcodes(): void
+    {
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+
+        $heritage = Book::where('title', 'Heritage tourism')->firstOrFail();
+        $this->assertSame(['G 154.9 .C33 2021 c.1', 'G 154.9 .C33 2021 c.2', 'G 154.9 .C33 2021 c.3'],
+            $heritage->physicalCopies->pluck('call_number')->all());
+        $this->assertSame(3, $heritage->physicalCopies->pluck('barcode')->filter()->unique()->count());
+        $this->assertStringStartsWith($heritage->barcode . '-C', $heritage->physicalCopies->first()->barcode);
+        $this->assertNull(Book::where('title', 'Tales of Korea')->first()->physicalCopies->first()->call_number);
+    }
+
+    public function test_a_copy_added_to_an_existing_book_continues_its_numbering_without_touching_it(): void
+    {
+        $book = Book::forceCreate(['title' => 'Existing title', 'author' => 'Someone', 'barcode' => 'GEN-90',
+            'loc_number' => 'QA 76 .E95 2020', 'copies' => 1, 'status' => 'available', 'collection' => 'Circulation',
+            'title_cover_image_path' => null]);
+        $old = BookCopy::create(['book_id' => $book->id, 'accession_number' => '24-000001', 'call_number' => 'QA 76 .E95 2020']);
+
+        $this->writeCsv('titles.csv', ['key', 'title', 'author', 'publisher', 'publisher_source', 'year', 'edition', 'isbn',
+            'call_number', 'collection', 'fil_author', 'ph_published', 'ph_subject', 'shelf_location', 'cover_file',
+            'contents_files', 'review', 'existing_book_id'], [
+            ['P010', 'Existing title', 'Someone', '', '', '', '', '', '', 'Circulation', '0', '0', '0', '', 'images/cover1.jpg', '', '', (string) $book->id],
+        ]);
+        $this->writeCsv('copies.csv', ['title_key', 'copy_number', 'accession_number', 'source', 'photo_verified', 'photos'], [
+            ['P010', '1', '24-000001', 'photo (stamp)', '1', 'a'],   // already on record
+            ['P010', '2', '24-000002', 'photo (stamp)', '1', 'b'],
+        ]);
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+
+        $book->refresh();
+        $this->assertSame(['QA 76 .E95 2020', 'QA 76 .E95 2020 c.2'], $book->physicalCopies->pluck('call_number')->all());
+        $this->assertSame('24-000001', $old->fresh()->accession_number);
+        $this->assertSame(2, $book->copies);
+        $this->assertSame("book_covers/book-{$book->id}-cover.jpg", $book->title_cover_image_path); // had none
+        $this->assertNull($book->toc_image_path);                                                   // contents untouched
+    }
+
+    public function test_an_existing_cover_is_never_replaced(): void
+    {
+        $book = Book::forceCreate(['title' => 'Has a cover', 'author' => 'Someone', 'barcode' => 'GEN-91',
+            'copies' => 1, 'status' => 'available', 'collection' => 'Circulation', 'title_cover_image_path' => 'book_covers/mine.jpg']);
+        BookCopy::create(['book_id' => $book->id, 'accession_number' => '24-000005']);
+
+        $this->writeCsv('titles.csv', ['key', 'title', 'author', 'publisher', 'publisher_source', 'year', 'edition', 'isbn',
+            'call_number', 'collection', 'fil_author', 'ph_published', 'ph_subject', 'shelf_location', 'cover_file',
+            'contents_files', 'review', 'existing_book_id'], [
+            ['P011', 'Has a cover', 'Someone', '', '', '', '', '', '', 'Circulation', '0', '0', '0', '', 'images/cover1.jpg', '', '', (string) $book->id],
+        ]);
+        $this->writeCsv('copies.csv', ['title_key', 'copy_number', 'accession_number', 'source', 'photo_verified', 'photos'], [
+            ['P011', '1', '24-000006', 'photo (stamp)', '1', 'a'],
+        ]);
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+
+        $this->assertSame('book_covers/mine.jpg', $book->fresh()->title_cover_image_path);
+        $this->assertSame(2, $book->physicalCopies()->count());
+    }
+
+    public function test_research_titles_share_an_accession_and_get_three_copies(): void
+    {
+        $this->writeCsv('titles.csv', ['key', 'title', 'author', 'publisher', 'publisher_source', 'year', 'edition', 'isbn',
+            'call_number', 'collection', 'fil_author', 'ph_published', 'ph_subject', 'shelf_location', 'cover_file',
+            'contents_files', 'review'], [
+            ['T001', 'A study of things', 'Cruz, J.', '', '', '2024', '', '', '2324 BSIT A9', 'Research and Innovation', '0', '0', '0', '', '', '', ''],
+        ]);
+        $this->writeCsv('copies.csv', ['title_key', 'copy_number', 'accession_number', 'source', 'photo_verified', 'photos'], [
+            ['T001', '1', 'TH-77', 'photo (stamp)', '1', 'a'],
+            ['T001', '2', 'TH-77', 'photo (stamp)', '1', 'b'],
+        ]);
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful(); // idempotent
+
+        $book = Book::where('title', 'A study of things')->firstOrFail();
+        $copies = $book->physicalCopies;
+        $this->assertSame(['TH-77', 'TH-77', null], $copies->pluck('accession_number')->all());
+        $this->assertSame(['2324 BSIT A9 c.1', '2324 BSIT A9 c.2', '2324 BSIT A9 c.3'], $copies->pluck('call_number')->all());
+        $this->assertSame(3, $book->copies);
+    }
+
+    public function test_a_call_number_already_used_fails_that_title_only(): void
+    {
+        $other = Book::forceCreate(['title' => 'Other', 'author' => 'X', 'barcode' => 'GEN-92', 'copies' => 1,
+            'status' => 'available', 'collection' => 'Circulation']);
+        BookCopy::create(['book_id' => $other->id, 'call_number' => 'G 154.9 .C33 2021 c.2']);
+
+        $this->artisan('import:photo-catalog', ['--dir' => $this->dir])->assertSuccessful();
+
+        $this->assertNull(Book::where('title', 'Heritage tourism')->first());
+        $this->assertNotNull(Book::where('title', 'Tales of Korea')->first());
     }
 
     public function test_dry_run_saves_nothing(): void

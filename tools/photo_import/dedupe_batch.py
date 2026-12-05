@@ -28,6 +28,14 @@ Rules, in order of priority
   across the years, so a 5-6 digit core that points at one catalogued book counts as rule 1.
   A new accession number for a book that already has a copy without accession number is held for review:
   it may be that copy (the number belongs on it, not on an extra copy).
+
+Ver 42 (per-copy identity)
+  * Copies of one Research and Innovation title may share an accession number: for those an accession
+    number on record only means "this many copies are already there", not "another book has it".
+  * Every new copy is given its call number here ("<base> c.N" when the title will have more than one
+    copy, numbering on from the copies on record; existing copies are never renamed) and it is checked
+    against every call number in book_copies and in this batch. A clash is held for review.
+  * A catalogued book with no cover gets the batch's cover photo; nothing else of it is changed.
 """
 from __future__ import annotations
 
@@ -102,6 +110,19 @@ def norm_call(c: str) -> str:
     return c if re.search(r"[A-Z]\d", c[2:]) else ""   # needs a cutter, else it is only a class letter
 
 
+RESEARCH_COLLECTION = "Research and Innovation"
+RESEARCH_MIN_COPIES = 3   # CollectionType::RESEARCH_MIN_COPIES
+
+
+def is_research(t: dict) -> bool:
+    return (t.get("collection") or "").strip() == RESEARCH_COLLECTION
+
+
+def base_call(c: str | None) -> str:
+    """'G 155 .T68 2023 c.2' -> 'G 155 .T68 2023' (same as the Ver 42 backfill / ImportPhotoCatalog)."""
+    return re.sub(r"\s+c\.\s*\d+$", "", (c or "").strip(), flags=re.I).strip()
+
+
 def acc_core(a: str) -> str:
     """'24-042469' / '042469' / '42469' -> '42469' (stamp number without year prefix or leading zeros)."""
     a = (a or "").strip()
@@ -134,18 +155,26 @@ def query(mysql: str, sql: str) -> list[dict]:
 
 
 def load_catalog(mysql: str) -> tuple[list[dict], dict[str, dict], dict[str, dict]]:
-    books = query(mysql, "SELECT id, title, author, loc_number, accession_number, isbn, publication_year "
-                         "FROM books WHERE deleted_at IS NULL")
+    books = query(mysql, "SELECT b.id, b.title, b.author, b.loc_number, b.accession_number, b.isbn, b.publication_year, "
+                         "b.title_cover_image_path, COALESCE(ct.has_research_type, 0) AS research "
+                         "FROM books b LEFT JOIN collection_types ct ON ct.id = b.collection_type_id WHERE b.deleted_at IS NULL")
     by_id = {b["id"]: b for b in books}
+    for b in books:
+        b["_research"] = b["research"] == "1"
+        b["_copies"] = []
+    for r in query(mysql, "SELECT c.book_id, c.copy_number, c.accession_number, c.call_number FROM book_copies c "
+                          "JOIN books b ON b.id = c.book_id AND b.deleted_at IS NULL ORDER BY c.book_id, c.copy_number"):
+        by_id[r["book_id"]]["_copies"].append(r)
     for b in books:
         b["_t"], b["_m"], b["_a"], b["_c"] = norm_title(b["title"]), main_title(b["title"]), author_tokens(b["author"]), norm_call(b["loc_number"])
     accessions: dict[str, dict] = {}
     for r in query(mysql, "SELECT c.accession_number, c.book_id FROM book_copies c "
                           "JOIN books b ON b.id = c.book_id AND b.deleted_at IS NULL WHERE c.accession_number IS NOT NULL"):
-        accessions[r["accession_number"].upper()] = {"book_id": r["book_id"], "where": "book_copies"}
+        hit = accessions.setdefault(r["accession_number"].upper(), {"book_id": r["book_id"], "where": "book_copies", "n": 0})
+        hit["n"] += 1   # research titles may hold one number on several copies
     for b in books:
         if b["accession_number"]:
-            accessions.setdefault(b["accession_number"].upper(), {"book_id": b["id"], "where": "books.accession_number"})
+            accessions.setdefault(b["accession_number"].upper(), {"book_id": b["id"], "where": "books.accession_number", "n": 1})
     # copies on record without an accession number; a books.accession_number that is on none of the book's
     # copies belongs to one of them (books added by hand keep the number only on the books row)
     for r in query(mysql, "SELECT c.book_id, COUNT(*) AS n FROM book_copies c JOIN books b ON b.id = c.book_id "
@@ -249,6 +278,7 @@ def main() -> int:
 
     rows, seen_acc = [], {}
     decisions: dict[str, dict] = {}
+    research_left = {acc: hit["n"] for acc, hit in cat_acc.items() if by_id[hit["book_id"]]["_research"]}
 
     # 1. accession numbers (catalog, then earlier in this batch)
     for t in titles:
@@ -257,12 +287,25 @@ def main() -> int:
             c["_skip"] = ""
             if not acc:
                 continue
+            if acc in research_left:
+                # a research title: its copies may share this number; only as many as are on record are duplicates
+                hit = cat_acc[acc]
+                c["_book"] = hit["book_id"]
+                if research_left[acc] > 0:
+                    research_left[acc] -= 1
+                    c["_skip"] = "duplicate accession (catalog)"
+                    c["_note"] = f"{c['accession_number']} is already recorded on a copy of research title #{hit['book_id']}"
+                else:
+                    c["_note"] = (f"research title #{hit['book_id']} shares {c['accession_number']}: "
+                                  f"another copy of it (copies of one research title may share a number)")
+                seen_acc[acc] = t["key"]
+                continue
             if acc in cat_acc:
                 hit = cat_acc[acc]
                 c["_skip"] = "duplicate accession (catalog)"
                 c["_book"] = hit["book_id"]
                 c["_note"] = f"{c['accession_number']} is already recorded in {hit['where']}"
-            elif acc in seen_acc:
+            elif acc in seen_acc and not (seen_acc[acc] == t["key"] and is_research(t)):
                 c["_skip"] = "duplicate accession (this batch)"
                 c["_note"] = f"{c['accession_number']} is also on {seen_acc[acc]} in this batch"
             else:
@@ -344,7 +387,59 @@ def main() -> int:
                                else f"title + author within this batch ({target})" if target else ""),
                 "similarity": d["score"], "confidence": t.get("confidence", ""),
                 "photos": c.get("photos", ""), "note": " | ".join(x for x in (c.get("_note", ""), d["note"], t.get("review", "")) if x),
+                "planned_call_number": "", "_c": c, "_target": target or t["key"],
             })
+
+    # ---- Ver 42: the call number of every copy to be imported, checked against the catalog and this batch
+    taken = {cc["call_number"].strip().lower() for b in books for cc in b["_copies"] if cc["call_number"]}
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r["action"] == "add copy to existing book":
+            groups[("book", r["existing_book_id"])].append(r)
+        elif r["action"] in ("create book", "add copy to new book in this batch"):
+            groups[("new", r["_target"])].append(r)
+    call_clashes = 0
+    for (kind, ident), rs in groups.items():
+        if kind == "book":
+            b = by_id[ident]
+            nxt = max((int(x["copy_number"] or 0) for x in b["_copies"]), default=0)
+            src_call = next((x["call_number"] for x in b["_copies"] if x["call_number"]), None) or b["loc_number"] or rs[0]["call_number"]
+            total = len(b["_copies"]) + len(rs)
+            padded = 0
+        else:
+            t = by_key[ident]
+            nxt, src_call = 0, t["call_number"]
+            padded = max(0, RESEARCH_MIN_COPIES - len(rs)) if is_research(t) else 0
+            total = len(rs) + padded
+        base = base_call(src_call)
+        planned = []
+        for i in range(len(rs) + padded):
+            n = nxt + i + 1
+            planned.append((f"{base} c.{n}" if total > 1 else base) if base else "")
+        clash = [p for p in planned if p and p.lower() in taken]
+        clash += [p for p, k in Counter(x.lower() for x in planned if x).items() if k > 1]
+        if clash:
+            call_clashes += 1
+            for r in rs:
+                r["action"] = "review: call number already used"
+                r["_c"]["_skip"] = "call number clash"
+                r["note"] = " | ".join(x for x in (f"planned call number {', '.join(clash)} is already used", r["note"]) if x)
+            continue
+        taken.update(p.lower() for p in planned if p)
+        for r, p in zip(rs, planned):
+            r["planned_call_number"] = p
+            r["_c"]["call_number"] = p
+        if padded:
+            rs[0]["note"] = " | ".join(x for x in (f"research title: {padded} more cop{'y' if padded == 1 else 'ies'} "
+                                                   f"without accession number added to reach {RESEARCH_MIN_COPIES} "
+                                                   f"({', '.join(planned[len(rs):])})", rs[0]["note"]) if x)
+
+    # ---- a catalogued book without a cover gets the batch's cover photo (nothing else of it changes)
+    cover_fill = {}
+    for t in titles:
+        bk = decisions[t["key"]]["book"]
+        if bk and not bk.get("title_cover_image_path") and (t.get("cover_file") or "").strip():
+            cover_fill[bk["id"]] = t["cover_file"]
 
     # photos skipped before any matching: identical files, re-shots
     for p in manifest:
@@ -362,7 +457,7 @@ def main() -> int:
              "review: existing book has a copy without accession number": 3,
              "review: no accession number, title already catalogued": 3}
     rows.sort(key=lambda r: (order.get(r["action"], 3 if r["action"].startswith("skip: dup") else 4), r["action"], r["title_key"]))
-    cols = ["action", "title_key", "title", "author", "call_number", "accession_number", "existing_book_id", "existing_title",
+    cols = ["action", "title_key", "title", "author", "call_number", "accession_number", "planned_call_number", "existing_book_id", "existing_title",
             "existing_author", "existing_call_number", "matched_by", "similarity", "confidence", "copy_source", "photos", "note"]
     write_csv(src / "dedupe_preview.csv", rows, cols)
 
@@ -383,6 +478,9 @@ def main() -> int:
         f"{acts['review: no accession number, title already catalogued']}",
         f"Held for review (existing book has a copy without accession number - not imported): "
         f"{acts['review: existing book has a copy without accession number']}",
+        f"Held for review (planned call number already used - whole title held): {acts['review: call number already used']}"
+        f"  ({call_clashes} titles)",
+        f"Covers to add to catalogued books that have none: {len(cover_fill)}",
         f"Rows to import that carry a note to check: {sum(1 for r in rows if r['note'] and not r['action'].startswith(('skip', 'review')))}",
         "",
         f"Preview: {src / 'dedupe_preview.csv'}",
@@ -405,7 +503,10 @@ def main() -> int:
         merged_away = set(merged_into)
         write_csv(ready / "titles.csv", [t for t in keep_titles if t["key"] not in merged_away],
                   list(keep_titles[0].keys()) if keep_titles else ["key"])
-        write_csv(ready / "copies.csv", kept_copies, list(copies[0].keys()) if copies else ["title_key"])
+        copy_cols = list(copies[0].keys()) if copies else ["title_key"]
+        if "call_number" not in copy_cols:
+            copy_cols.append("call_number")   # planned Ver 42 call number, used as is by the import command
+        write_csv(ready / "copies.csv", kept_copies, copy_cols)
         lines.append(f"Import-ready files: {ready}  ->  php artisan import:photo-catalog --dir=\"{ready}\" --dry-run")
 
     (src / "dedupe_summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
